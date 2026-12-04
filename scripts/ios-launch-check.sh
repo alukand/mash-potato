@@ -143,7 +143,8 @@ crash_notes() {
   sleep 3 # let the crash report land
   xcrun simctl spawn "$UDID" log show --last 3m --style compact \
     --predicate 'process == "App" OR (eventMessage CONTAINS[c] "UIScene")' 2>/dev/null |
-    grep -i -E 'uiscene|life cycle|lifecycle|assert|exception|terminat|fatal|crash' | tail -n 25 | tee "$OUT/system-log.txt"
+    grep -i -E 'failed to launch|life cycle is required|terminating app|uncaught exception|fatal error|assertion fail|failure in ' |
+    cut -c1-600 | tail -n 12 | tee "$OUT/system-log.txt"
   local report
   report="$(ls -t "$HOME"/Library/Logs/DiagnosticReports/App-*.ips 2>/dev/null | head -n 1)"
   if [ -n "$report" ]; then
