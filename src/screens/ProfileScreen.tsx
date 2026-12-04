@@ -123,6 +123,10 @@ export function ProfileScreen({
   const [rubricsOpen, setRubricsOpen] = useState(false)
   const [genresOpen, setGenresOpen] = useState(false)
   const [findGroupsOpen, setFindGroupsOpen] = useState(false)
+  // Everything you have scored, solo or with a group, counted once: the same
+  // number Home shows (it used to count solo ratings only, so the two tabs
+  // disagreed).
+  const ratedTotal = new Set([...rated, ...reviewed].map((t) => t.titleId)).size
   const ownedGroups = groups.filter((g) => g.role === 'owner')
   const friendGroup = ownedGroups.find((g) => g.id === friendGroupId) ?? ownedGroups[0]
 
@@ -486,6 +490,10 @@ export function ProfileScreen({
         )}
       </header>
 
+      {/* Settings is a view of its own: the profile steps aside while it is
+          open. Hidden, not unmounted, so a half-edited rubric in the library
+          is still there when you come back. */}
+      <div className={settingsOpen ? 'hidden' : 'contents'}>
       {/* ---- identity (editable) ---- */}
       <section className="mp-rise flex items-center gap-4">
         <button
@@ -558,7 +566,7 @@ export function ProfileScreen({
             </div>
           )}
           <p className="mt-0.5 font-mono text-[10px] uppercase tracking-[0.18em] text-muted">
-            {groups.length} group{groups.length === 1 ? '' : 's'}, {rated.length} rated,{' '}
+            {groups.length} group{groups.length === 1 ? '' : 's'}, {ratedTotal} rated,{' '}
             {saved.length} saved
           </p>
           {nameError && (
@@ -568,6 +576,7 @@ export function ProfileScreen({
           )}
         </div>
       </section>
+      </div>
 
       {/* ---- taste mode (settings) ---- */}
       {settingsOpen && (
@@ -603,9 +612,10 @@ export function ProfileScreen({
       </section>
       )}
 
+      <div className={settingsOpen ? 'hidden' : 'contents'}>
       <nav aria-label="Profile shortcuts" className="mt-5 flex flex-wrap gap-2">
         <button type="button" onClick={() => { setAddFriendsOpen(true); openProfileSection('profile-friends') }} className="min-h-11 rounded-full border border-teal/40 px-4 text-[13px] font-semibold text-teal">+ Add friends</button>
-        <button type="button" onClick={() => { setRubricsOpen(true); openProfileSection('profile-rubrics') }} className="min-h-11 rounded-full border border-line px-4 text-[13px] font-semibold text-gold">Personal rubrics</button>
+        <button type="button" aria-expanded={findGroupsOpen} onClick={() => { setFindGroupsOpen(true); openProfileSection('profile-groups') }} className="min-h-11 rounded-full border border-line px-4 text-[13px] font-semibold text-muted transition-colors hover:text-text">Find groups</button>
       </nav>
 
       <section id="profile-rubrics" className="mp-rise mt-7 scroll-mt-5">
@@ -633,8 +643,15 @@ export function ProfileScreen({
 
       {/* ---- groups ---- */}
       <section id="profile-groups" className="mp-rise mt-7 scroll-mt-5" style={{ animationDelay: '80ms' }}>
-        <button type="button" onClick={() => setFindGroupsOpen((v) => !v)} aria-expanded={findGroupsOpen} className="mb-4 min-h-11 w-full rounded-full border border-teal/40 px-4 text-[13px] font-semibold text-teal">{findGroupsOpen ? 'Close group search' : 'Find groups to join'}</button>
-        {findGroupsOpen && <div className="mp-rise mb-5"><OpenGroups userId={userId} joinedIds={groups.map((g) => g.id)} onJoined={async () => { await onGroupsChanged(); setFriends(await fetchMyFriends(userId)) }} /></div>}
+        {findGroupsOpen && (
+          <div className="mp-rise mb-6">
+            <div className="mb-1 flex items-center justify-between gap-3 px-1">
+              <p className="text-[11px] font-semibold uppercase tracking-[0.2em] text-muted">Groups you can join</p>
+              <button type="button" onClick={() => setFindGroupsOpen(false)} className="min-h-11 px-2 text-[13px] font-semibold text-muted transition-colors hover:text-text">Close</button>
+            </div>
+            <OpenGroups userId={userId} joinedIds={groups.map((g) => g.id)} onJoined={async () => { await onGroupsChanged(); setFriends(await fetchMyFriends(userId)) }} />
+          </div>
+        )}
         <p className="mb-2.5 px-1 text-[11px] font-semibold uppercase tracking-[0.2em] text-muted">
           Your groups
         </p>
@@ -812,16 +829,17 @@ export function ProfileScreen({
         )}
       </section>
 
-      {/* ---- reviewed ---- */}
-      <section className="mp-rise mt-7" style={{ animationDelay: '160ms' }}>
+      {/* ---- scored with groups (Home's "rated" count lands here: it covers
+           this shelf and the solo one below) ---- */}
+      <section id="profile-rated" className="mp-rise mt-7 scroll-mt-5" style={{ animationDelay: '160ms' }}>
         <p className="mb-2.5 px-1 text-[11px] font-semibold uppercase tracking-[0.2em] text-muted">
-          Reviewed
+          Scored with your groups
         </p>
         {loading ? (
           <p className="px-1 text-[13px] text-muted">Loading…</p>
         ) : reviewed.length === 0 ? (
           <p className="px-1 text-[13px] leading-snug text-muted">
-            Nothing reviewed yet. Score a title with your group and it shows up here.
+            Nothing yet. Score a title with a group and it shows up here.
           </p>
         ) : (
           <PosterGrid items={reviewed} onOpenTitle={onOpenTitle} />
@@ -829,9 +847,9 @@ export function ProfileScreen({
       </section>
 
       {/* ---- rated solo (community) ---- */}
-      <section id="profile-rated" className="mp-rise mt-7 scroll-mt-5" style={{ animationDelay: '220ms' }}>
+      <section className="mp-rise mt-7" style={{ animationDelay: '220ms' }}>
         <p className="mb-2.5 px-1 text-[11px] font-semibold uppercase tracking-[0.2em] text-muted">
-          Rated
+          Rated solo
         </p>
         {loading ? (
           <p className="px-1 text-[13px] text-muted">Loading…</p>
@@ -840,7 +858,7 @@ export function ProfileScreen({
             Nothing rated yet. Open any title and rate it yourself to add to the community score.
           </p>
         ) : (
-          <PosterGrid items={rated} onOpenTitle={onOpenTitle} badge="Solo" />
+          <PosterGrid items={rated} onOpenTitle={onOpenTitle} />
         )}
       </section>
 
@@ -862,6 +880,7 @@ export function ProfileScreen({
           <PosterGrid items={saved} onOpenTitle={onOpenTitle} />
         )}
       </section>
+      </div>
 
       {/* ---- account + data + sign out (settings) ---- */}
       {settingsOpen && (

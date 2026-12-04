@@ -121,7 +121,12 @@ export function RoundGames({ sessionId, members, userId, refreshKey, onSettled }
       </p>
     )
   }
-  if (!games || games.sealed || (!games.fight && !games.takes)) return null
+  if (!games || games.sealed) return null
+  // Blind takes are written before the reveal, so a round nobody wrote for
+  // has no contest and never will: no section, instead of a vote on nothing.
+  const takes =
+    games.takes && !(games.takesMode === 'blind' && games.takes.entries.length === 0) ? games.takes : null
+  if (!games.fight && !takes) return null
 
   return (
     <>
@@ -138,10 +143,10 @@ export function RoundGames({ sessionId, members, userId, refreshKey, onSettled }
           withTerms={withTerms}
         />
       )}
-      {games.takes && (
+      {takes && (
         <TakesSection
           key={`takes:${sessionId}`}
-          takes={games.takes}
+          takes={takes}
           takesMode={games.takesMode}
           sessionId={sessionId}
           members={members}
@@ -449,8 +454,13 @@ function FightCard({
 
   const phaseChip =
     fight.phase === 'arguing' ? 'Arguing' : fight.phase === 'judging' ? 'Judging' : 'Decided'
+  // A clock that ran out reads "closed" until the server's next answer, and
+  // that word never follows "in".
   const due = untilLabel(fight.argumentsDue, now)
+  const dueLine = due === 'closed' ? 'Arguments are closing now.' : `Arguments close in ${due}.`
   const bell = fight.closesAt ? untilLabel(fight.closesAt, now) : null
+  const bellLine =
+    bell === null ? '' : bell === 'closed' ? '; the bell is ringing now' : `; the bell rings in ${bell}`
 
   let body: ReactNode
   if (fight.phase === 'arguing' && mine && theirs) {
@@ -470,8 +480,8 @@ function FightCard({
         onCancel={editing ? () => setEditing(false) : undefined}
         note={
           theirs.argued
-            ? `${name(theirs.memberId)} has made theirs. Yours drops both and opens the judging. Arguments close in ${due}.`
-            : `Sealed until ${name(theirs.memberId)} makes theirs. Arguments close in ${due}.`
+            ? `${name(theirs.memberId)} has made theirs. Yours drops both and opens the judging. ${dueLine}`
+            : `Sealed until ${name(theirs.memberId)} makes theirs. ${dueLine}`
         }
       />
     ) : (
@@ -501,7 +511,7 @@ function FightCard({
         </div>
         <p className="mt-3 text-[13px] leading-snug text-muted">
           {name(fight.high.memberId)} and {name(fight.low.memberId)} get one argument each. Judging
-          opens when both are in; arguments close in {due}.
+          opens when both are in. {dueLine}
         </p>
       </>
     )
@@ -539,15 +549,15 @@ function FightCard({
                 ? 'Yours is the last vote, so it rings the bell: the result is final.'
                 : 'Votes stay sealed until the bell, and you can switch until then.'}{' '}
               {fight.voted} of{' '}
-              {fight.judges} {fight.judges === 1 ? 'judge has' : 'judges have'} voted; the bell rings in {bell}.
+              {fight.judges} {fight.judges === 1 ? 'judge has' : 'judges have'} voted{bellLine}.
             </p>
           </div>
         )}
         {fight.phase === 'judging' && fight.me !== 'judge' && (
           <p className="mt-3 text-[13px] leading-snug text-muted">
             {fight.me === 'watcher' ? 'You can watch this fight, but not judge it. ' : 'The group is judging. '}
-            {fight.voted} of {fight.judges} {fight.judges === 1 ? 'judge has' : 'judges have'} voted; the
-            bell rings in {bell}.
+            {fight.voted} of {fight.judges} {fight.judges === 1 ? 'judge has' : 'judges have'} voted
+            {bellLine}.
           </p>
         )}
         {fight.phase === 'closed' && (
@@ -566,12 +576,18 @@ function FightCard({
     <section className="mp-rise mt-7" style={{ animationDelay: '100ms' }}>
       <SectionHeader label="The fight" tone="text-coral" aside={phaseChip} />
       <div className="mp-card rounded-[26px] p-5">
+        {/* The Reveal headline just above already says "Split over" this. */}
         <h3 className="font-display text-[22px] font-semibold leading-tight">
-          Split over <span className="text-coral">{fight.categoryLabel}</span>
+          The <span className="text-coral">{fight.categoryLabel}</span> fight
         </h3>
-        <p className="mt-1 text-[13px] leading-snug text-muted">
-          The top and bottom scores make their case. Everyone else who played picks the winner.
-        </p>
+        {/* Only the rule in force, and none once it is decided. */}
+        {fight.phase !== 'closed' && (
+          <p className="mt-1 text-[13px] leading-snug text-muted">
+            {fight.phase === 'arguing'
+              ? 'Top and bottom scores make their case.'
+              : 'Everyone else who played picks the winner.'}
+          </p>
+        )}
         <div className="mt-4 flex items-center gap-3">
           {corner(fight.high, false)}
           <span className="shrink-0 font-mono text-[10px] font-semibold uppercase tracking-[0.2em] text-muted">vs</span>
@@ -639,7 +655,17 @@ function TakesSection({
   }
 
   const winners = takes.entries.filter((e) => e.winner)
-  const aside = takes.closed ? 'Voting closed' : `Votes close in ${untilLabel(takes.closesAt, now)}`
+  // Blind takes were due before the reveal, so a lone one stays alone: there
+  // is no vote to time, to cast or to close.
+  const loneBlind = takesMode === 'blind' && takes.entries.length === 1 && winners.length === 0
+  const closes = untilLabel(takes.closesAt, now)
+  const aside = loneBlind
+    ? null
+    : takes.closed
+      ? 'Voting closed'
+      : closes === 'closed'
+        ? 'Voting is closing'
+        : `Votes close in ${closes}`
 
   const entry = (e: RoundTake, i: number) => {
     const member = members.find((m) => m.userId === e.authorId)
@@ -679,7 +705,7 @@ function TakesSection({
             )}
             {!e.mine && (
               <div className="flex flex-wrap items-center gap-2">
-                {takes.canVote && (
+                {takes.canVote && !loneBlind && (
                   <button
                     type="button"
                     aria-pressed={on}
@@ -702,7 +728,7 @@ function TakesSection({
     )
   }
 
-  const footer = takes.closed
+  const voteLine = takes.closed
     ? winners.length > 0
       ? winners.length === 1
         ? `${nameFor(winners[0].authorId) === 'You' ? 'Yours' : `${nameFor(winners[0].authorId)}'s`} was the best take.`
@@ -717,6 +743,7 @@ function TakesSection({
       : takesMode === 'blind' && takes.myVote === null && takes.eligible - takes.voted === 1
         ? `${takes.voted} of ${takes.eligible} have voted. Yours is the last vote, so it closes the vote.`
         : `${takes.voted} of ${takes.eligible} have voted. Votes stay sealed until it closes, and you can switch yours until then.`
+  const footer = loneBlind ? 'Only one take this round, so there was no vote.' : voteLine
 
   const showComposer = takes.canWrite && (!myEntry || editing)
 

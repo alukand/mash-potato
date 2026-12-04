@@ -387,7 +387,7 @@ export async function createGroup(
     id: data.id,
     name: data.name,
     role: 'owner',
-    isPublic: false,
+    isPublic: true,
     tasteMode: data.taste_mode === 'casual' ? 'casual' : 'buff',
     fights: data.fights,
     takesMode: takesModeFrom(data.takes_mode),

@@ -49,7 +49,6 @@ import { communityWeights, genreDef, genreForTitle, needsGenrePrompt, soloEntrie
 import type { GenreKey, GenreRule } from '../lib/genres'
 import { GenrePrompt } from '../components/GenrePrompt'
 import { GenreRubricSheet } from '../components/GenreRubricSheet'
-import { CategoryLegend } from '../components/CategoryLegend'
 import { CommunityHistogram } from '../components/CommunityHistogram'
 import { DiscussionSection } from '../components/DiscussionSection'
 import { GroupInviteSheet } from '../components/GroupInviteSheet'
@@ -123,6 +122,10 @@ function formatAirDate(date: string | null): string | null {
   })
 }
 
+// What a failed load says: a fixed line beside a "Try again", never a raw error.
+const TITLE_LOAD_FAILED = 'Could not load this title. Check your connection and try again.'
+const SEASON_LOAD_FAILED = 'Could not load this season. Check your connection and try again.'
+
 // Full TMDB detail page for one title. Lives on the App view-stack (opened from
 // Discover, Profile, or a saved list) with its own back button.
 export function TitleDetailScreen({
@@ -141,7 +144,8 @@ export function TitleDetailScreen({
 }: TitleDetailScreenProps) {
   const [detail, setDetail] = useState<TitleDetail | null | undefined>(undefined)
   // A season page, or an episode page (its season carries the episodes).
-  // Films and shows never load one. Null: TMDB has no such season.
+  // Films and shows never load one. A part page never opens without it: a
+  // missing season is a failed load (see the load effect).
   const [season, setSeason] = useState<SeasonDetail | null>(null)
   const [notFound, setNotFound] = useState(false)
   const [savedTitleId, setSavedTitleId] = useState<string | null>(null)
@@ -156,23 +160,41 @@ export function TitleDetailScreen({
   const [watch, setWatch] = useState<WatchProviders | null>(null)
   const [modeScores, setModeScores] = useState<ModeScores | null>(null)
   const [communityBins, setCommunityBins] = useState<number[]>([])
+  // The crowd whose bars are on screen, and the chip just tapped whose bars
+  // are still loading. The chip moves first; the bars, their header and the
+  // mean marker follow what is actually drawn.
   const [histFilter, setHistFilter] = useState<TasteMode | 'all'>('all')
+  const [histPending, setHistPending] = useState<TasteMode | 'all' | null>(null)
+  // Only the latest histogram request may land.
+  const histRequestRef = useRef(0)
   const [myMode, setMyMode] = useState<TasteMode | null>(null)
   const [myScores, setMyScores] = useState<CategoryScores | null>(null)
   // The card my rating was given with (null: a rating from before genre rubrics).
   const [myRubric, setMyRubric] = useState<SessionRubricEntry[] | null>(null)
   const [myGenreRule, setMyGenreRule] = useState<GenreRule>('first')
-  // null until loaded: the genre prompt waits for it rather than flashing.
+  // null until loaded, and null when the read failed: unknown is not "never
+  // asked". The genre prompt and the rubric editor both wait for a real map,
+  // so a saved rubric is never overwritten blind.
   const [myGenreRubrics, setMyGenreRubrics] = useState<Map<GenreKey, GroupRubricRow[] | null> | null>(null)
   const [genreSheet, setGenreSheet] = useState(false)
   const [genreBusy, setGenreBusy] = useState(false)
   const [rating, setRating] = useState(false)
   const [soloScores, setSoloScores] = useState<CategoryScores>({})
+  // A first rating saves only once a slider has moved, so a stray tap never
+  // files the all-5 default into the community score.
+  const [touched, setTouched] = useState(false)
   const [savingRating, setSavingRating] = useState(false)
   const [confirmRemove, setConfirmRemove] = useState(false)
   const communityRef = useRef<HTMLElement | null>(null)
   const [saving, setSaving] = useState(false)
+  // The page's own line: a failed load, or a failed Save. Every other failure
+  // is reported beside the control that failed.
   const [error, setError] = useState<string | null>(null)
+  const [ratingError, setRatingError] = useState<string | null>(null)
+  const [genreError, setGenreError] = useState<string | null>(null)
+  const [listError, setListError] = useState<string | null>(null)
+  // "Try again" on a failed load bumps this, and the load effect runs again.
+  const [reloadKey, setReloadKey] = useState(0)
 
   // ---- add to playlist (lazy: loads when the disclosure opens) ----
   const [listsOpen, setListsOpen] = useState(false)
@@ -219,25 +241,42 @@ export function TitleDetailScreen({
   // the compiler checks rather than an assumption.
   async function refreshLists() {
     if (userId === null) return
-    const [lists, holds] = await Promise.all([
-      // personal playlists + every group's shared watchlists
-      fetchAddablePlaylists(userId),
-      fetchMyPlaylistsContaining(userId, tmdbId, mediaType),
-    ])
-    setMyLists(lists)
-    setContaining(holds)
+    try {
+      const [lists, holds] = await Promise.all([
+        // personal playlists + every group's shared watchlists
+        fetchAddablePlaylists(userId),
+        fetchMyPlaylistsContaining(userId, tmdbId, mediaType),
+      ])
+      setMyLists(lists)
+      setContaining(holds)
+    } catch {
+      // A failed load is not "you have no playlists": the lists stay unknown
+      // and the panel says so, with a retry.
+      setMyLists(null)
+      setListError('Could not load your playlists.')
+    }
+  }
+
+  // The panel's first open and its "Try again": the last failure goes while
+  // the lists load.
+  function loadLists() {
+    setListError(null)
+    void refreshLists()
   }
 
   function toggleListsOpen() {
     const next = !listsOpen
     setListsOpen(next)
-    if (next && myLists === null) void refreshLists().catch(() => setMyLists([]))
+    if (!next) return
+    if (myLists === null) loadLists()
+    // reopened with the lists in hand: an old failure is not restated
+    else setListError(null)
   }
 
   async function handleToggleList(playlistId: string) {
-    if (!detail) return
+    if (!detail || userId === null) return
     setListBusyId(playlistId)
-    setError(null)
+    setListError(null)
     try {
       // Patch local state instead of refetching everything: this sheet only
       // renders names, counts, and membership, all derivable from the toggle.
@@ -263,7 +302,7 @@ export function TitleDetailScreen({
         )
       }
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Could not update that playlist')
+      setListError(err instanceof Error ? err.message : 'Could not update that playlist')
     } finally {
       setListBusyId(null)
     }
@@ -276,15 +315,25 @@ export function TitleDetailScreen({
     const name = newListName.trim()
     if (name.length === 0) return
     setListBusyId('new')
-    setError(null)
+    setListError(null)
+    let created = false
     try {
       const id = await createPlaylist(userId, name, newListGroupId)
-      await addTitleToPlaylist(id, titleInput(detail))
+      // The playlist exists from here on, whatever happens to the add: the
+      // name clears and the lists reload, so a retry cannot make a second one.
+      created = true
       setNewListName('')
-      await refreshLists()
+      await addTitleToPlaylist(id, titleInput(detail))
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Could not create the playlist')
+      setListError(
+        created
+          ? 'The playlist was created, but this title was not added.'
+          : err instanceof Error
+            ? err.message
+            : 'Could not create the playlist',
+      )
     } finally {
+      if (created) await refreshLists()
       setListBusyId(null)
     }
   }
@@ -293,17 +342,37 @@ export function TitleDetailScreen({
     let cancelled = false
     setDetail(undefined)
     setNotFound(false)
+    setError(null)
+    setRatingError(null)
+    setGenreError(null)
+    setListError(null)
     setRating(false)
     setInviteOpen(false)
     setListsOpen(false)
     setMyLists(null)
     setHistFilter('all')
+    setHistPending(null)
+    // a histogram still in flight belongs to the page before this load
+    histRequestRef.current += 1
     setSeason(null)
-    // A season or episode page reads its season too. A failure there leaves
-    // the page on the show's own details rather than failing the whole load.
+    // A season or episode page reads its season too, and the season IS that
+    // page: its name, year and poster are what a rating files under the part
+    // for good. Without it (the read failed, or TMDB has no such season or
+    // episode) the load has failed. The show's details never stand in.
     const seasonLoad = part
       ? fetchSeasonDetail(tmdbId, part.season).catch(() => null)
       : Promise.resolve(null)
+    const partMissing = (s: SeasonDetail | null) => {
+      if (!part) return false
+      if (s === null) return true
+      const number = part.episode
+      return number !== null && !s.episodes.some((e) => e.episodeNumber === number)
+    }
+    const failLoad = (message: string) => {
+      if (cancelled) return
+      setDetail(null)
+      setError(message)
+    }
     // Signed out, every account-scoped read would 401 and reject the whole
     // Promise.all — so browsing loads ONLY the public TMDB surface.
     if (userId === null) {
@@ -314,17 +383,16 @@ export function TitleDetailScreen({
       ])
         .then(([d, providers, s]) => {
           if (cancelled) return
+          if (d !== null && partMissing(s)) {
+            failLoad(SEASON_LOAD_FAILED)
+            return
+          }
           setDetail(d)
           setSeason(s)
           setNotFound(d === null)
           setWatch(providers)
         })
-        .catch((err) => {
-          if (!cancelled) {
-            setDetail(null)
-            setError(err instanceof Error ? err.message : 'Could not load this title')
-          }
-        })
+        .catch(() => failLoad(TITLE_LOAD_FAILED))
       return () => {
         cancelled = true
       }
@@ -333,18 +401,22 @@ export function TitleDetailScreen({
     // The community numbers are weighed on each mode's standard card for the
     // title's genre, so they start once the title's genres are in.
     const detailLoad = fetchTitleDetail(tmdbId, mediaType)
+    // Reads that only decorate the page are tolerant: when one fails, its
+    // part of the page starts empty and the title still opens.
     const communityLoad = detailLoad.then((d) => {
       const weights = communityWeights(d?.genreIds ?? [])
       return Promise.all([
-        fetchModeScores(tmdbId, mediaType, part, weights),
-        fetchModeHistogram(tmdbId, mediaType, null, part, weights),
+        fetchModeScores(tmdbId, mediaType, part, weights).catch(() => null),
+        fetchModeHistogram(tmdbId, mediaType, null, part, weights).catch(() => [] as number[]),
       ])
     })
     Promise.all([
       detailLoad,
-      fetchSavedTitleId(userId, tmdbId, mediaType, part),
-      fetchTitleHistory(tmdbId, mediaType, part),
+      fetchSavedTitleId(userId, tmdbId, mediaType, part).catch(() => null),
+      fetchTitleHistory(tmdbId, mediaType, part).catch(() => [] as TitleHistoryEntry[]),
       communityLoad.then(([comm]) => comm),
+      // My rating and my mode are not tolerant: a wrong default would let a
+      // rating I cannot see be overwritten, or one be saved on the wrong rubric.
       fetchMyGlobalRating(userId, tmdbId, mediaType, part),
       communityLoad.then(([, histogram]) => histogram),
       fetchMyTasteMode(userId),
@@ -358,10 +430,16 @@ export function TitleDetailScreen({
       seasonLoad,
       // an older database has neither; the card then falls back to the standard
       fetchMyGenreRule(userId).catch(() => 'first' as const),
-      fetchMyGenreRubrics(userId).catch(() => new Map<GenreKey, GroupRubricRow[] | null>()),
+      // Unknown, not empty: an empty map reads as "never asked", which would
+      // bring the genre prompt back and let it overwrite a saved rubric.
+      fetchMyGenreRubrics(userId).catch(() => null),
     ])
       .then(([d, savedId, hist, comm, mine, histogram, mode, holds, providers, s, rule, genreRubrics]) => {
         if (cancelled) return
+        if (d !== null && partMissing(s)) {
+          failLoad(SEASON_LOAD_FAILED)
+          return
+        }
         setDetail(d)
         setSeason(s)
         setNotFound(d === null)
@@ -377,18 +455,14 @@ export function TitleDetailScreen({
         setContaining(holds)
         setWatch(providers)
       })
-      .catch((err) => {
-        if (!cancelled) {
-          setDetail(null)
-          setError(err instanceof Error ? err.message : 'Could not load this title')
-        }
-      })
+      .catch(() => failLoad(TITLE_LOAD_FAILED))
     return () => {
       cancelled = true
     }
-    // `part` is read through partKey: its numbers, not the object's identity
+    // `part` is read through partKey: its numbers, not the object's identity.
+    // reloadKey is "Try again": the same title, loaded once more.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [tmdbId, mediaType, userId, partKey])
+  }, [tmdbId, mediaType, userId, partKey, reloadKey])
 
   async function toggleSave() {
     if (!detail || userId === null) return
@@ -442,13 +516,16 @@ export function TitleDetailScreen({
   }
 
   async function keepStandard(genre: GenreKey) {
-    if (userId === null) return
+    // Unknown rubrics (the read failed) are never written over: the null
+    // saved here would erase a rubric this page could not see.
+    if (userId === null || myGenreRubrics === null) return
     setGenreBusy(true)
+    setGenreError(null)
     try {
       await saveMyGenreRubric(userId, genre, null)
       applyGenreChoice(genre, null)
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Could not save that')
+      setGenreError(err instanceof Error ? err.message : 'Could not save that')
     } finally {
       setGenreBusy(false)
     }
@@ -467,80 +544,118 @@ export function TitleDetailScreen({
     return parts.reduce((sum, p) => sum + p.mashed * p.count, 0) / n
   })()
 
+  // The crowds' side of the card (grid, chips, histogram) shows once anyone
+  // has rated, and steps aside while your own sliders are open: their numbers
+  // never sit above the ones you are about to set.
+  const communityCount = (modeScores?.casual.count ?? 0) + (modeScores?.buff.count ?? 0)
+  const showCrowds = !rating && communityCount > 0
+  // A first rating needs a slider moved; an edit saves as it stands.
+  const canSaveRating = myScores !== null || touched
+
   function openRating() {
     setSoloScores(
       Object.fromEntries(soloRubric.map((e) => [e.key, myScores?.[e.key] ?? 5])),
     )
+    // A fresh editor: no slider moved yet, no old failure, and no remove
+    // confirm left underneath to pop back after Save or Cancel.
+    setTouched(false)
+    setRatingError(null)
+    setGenreError(null)
+    setConfirmRemove(false)
     setRating(true)
   }
 
-  async function switchHistFilter(next: TasteMode | 'all') {
-    setHistFilter(next)
+  // One loader for the bars. The latest request wins, so a slow answer for an
+  // earlier chip never lands under a newer one. The chip moves at once
+  // (pending); the bars, their header and the mean marker change together,
+  // and a load that fails leaves the chip on the crowd still on screen.
+  async function loadHistogram(crowd: TasteMode | 'all') {
+    if (userId === null) return
+    histRequestRef.current += 1
+    const request = histRequestRef.current
+    setHistPending(crowd)
     try {
-      setCommunityBins(
-        await fetchModeHistogram(tmdbId, mediaType, next === 'all' ? null : next, part, commWeights),
+      const bins = await fetchModeHistogram(
+        tmdbId,
+        mediaType,
+        crowd === 'all' ? null : crowd,
+        part,
+        commWeights,
       )
+      if (request !== histRequestRef.current) return
+      setCommunityBins(bins)
+      setHistFilter(crowd)
     } catch {
       // leave the previous bins; the chips stay usable
     }
+    if (request === histRequestRef.current) setHistPending(null)
   }
 
-  // From the action row: open the solo sliders and bring them into view.
+  // The crowds' numbers after my rating changed. Best effort: the rating is
+  // already saved (or gone), so a refresh that fails stays quiet instead of
+  // reading as a failed write. The numbers catch up on the next visit.
+  async function refreshCommunity() {
+    if (userId === null) return
+    await Promise.all([
+      fetchModeScores(tmdbId, mediaType, part, commWeights)
+        .then(setModeScores)
+        .catch(() => {}),
+      loadHistogram(histFilter),
+    ])
+  }
+
+  // From the action row or the card: open the solo sliders and bring them
+  // into view. Already open, it only scrolls: opening again would reset the
+  // sliders in progress.
   function rateFromActions() {
-    openRating()
+    if (!rating) openRating()
     setTimeout(() => {
       communityRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' })
     }, 60)
   }
 
   async function handleSaveRating() {
-    if (!detail || userId === null) return
+    if (!detail || userId === null || !canSaveRating) return
     setSavingRating(true)
-    setError(null)
+    setRatingError(null)
     try {
       await saveGlobalRating(userId, titleInput(detail), soloScores, soloRubric, soloGenre)
-      setMyScores({ ...soloScores })
-      setMyRubric(soloRubric)
-      const [comm, histogram] = await Promise.all([
-        fetchModeScores(tmdbId, mediaType, part, commWeights),
-        fetchModeHistogram(tmdbId, mediaType, histFilter === 'all' ? null : histFilter, part, commWeights),
-      ])
-      setModeScores(comm)
-      setCommunityBins(histogram)
-      setRating(false)
-      // the rating gates public discussion; let the section re-check
-      setDiscussionRefresh((n) => n + 1)
-      // a first solo rating of a film can earn a token
-      void refreshRewards(userId)
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Could not save your rating')
+      setRatingError(err instanceof Error ? err.message : 'Could not save your rating')
+      return
     } finally {
       setSavingRating(false)
     }
+    // Saved: the page changes now. The crowds' numbers follow on their own.
+    setMyScores({ ...soloScores })
+    setMyRubric(soloRubric)
+    setRating(false)
+    // the rating gates public discussion; let the section re-check
+    setDiscussionRefresh((n) => n + 1)
+    // a first solo rating of a film can earn a token
+    void refreshRewards(userId)
+    await refreshCommunity()
   }
 
   async function handleRemoveRating() {
     if (userId === null) return
     setSavingRating(true)
-    setError(null)
+    setRatingError(null)
     try {
       await deleteGlobalRating(userId, tmdbId, mediaType, part)
-      setMyScores(null)
-      setMyRubric(null)
-      setConfirmRemove(false)
-      setRating(false)
-      const [comm, histogram] = await Promise.all([
-        fetchModeScores(tmdbId, mediaType, part, commWeights),
-        fetchModeHistogram(tmdbId, mediaType, histFilter === 'all' ? null : histFilter, part, commWeights),
-      ])
-      setModeScores(comm)
-      setCommunityBins(histogram)
-      setDiscussionRefresh((n) => n + 1)
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Could not remove your rating')
+      setRatingError(err instanceof Error ? err.message : 'Could not remove your rating')
+      return
     } finally {
       setSavingRating(false)
     }
+    // Removed: the page changes now. The crowds' numbers follow on their own.
+    setMyScores(null)
+    setMyRubric(null)
+    setConfirmRemove(false)
+    setRating(false)
+    setDiscussionRefresh((n) => n + 1)
+    await refreshCommunity()
   }
 
   const BackButton = (
@@ -569,9 +684,25 @@ export function TitleDetailScreen({
     return (
       <div className="px-5 pt-safe">
         <div className="mb-6">{BackButton}</div>
-        <p className="mp-rise py-10 text-center text-[13px] text-coral">
-          {error ?? 'TMDB has no record of this title.'}
-        </p>
+        {error ? (
+          // A failed load, not "no such title": say so and offer the retry.
+          <div className="mp-rise py-10 text-center">
+            <p role="alert" className="text-[13px] leading-snug text-coral">
+              {error}
+            </p>
+            <button
+              type="button"
+              onClick={() => setReloadKey((n) => n + 1)}
+              className="mt-3 min-h-11 rounded-full border border-line px-5 text-[12px] font-semibold text-muted transition-colors hover:text-text active:bg-surface-2"
+            >
+              Try again
+            </button>
+          </div>
+        ) : (
+          <p className="mp-rise py-10 text-center text-[13px] text-coral">
+            TMDB has no record of this title.
+          </p>
+        )}
       </div>
     )
   }
@@ -662,10 +793,11 @@ export function TitleDetailScreen({
           <div className="min-w-0 flex-1 pb-1">
             {tmdbRating !== null && tmdbRating > 0 && (
               <div className="mb-1.5 flex items-center gap-1.5">
-                <svg width="13" height="13" viewBox="0 0 24 24" fill="currentColor" className="text-gold" aria-hidden>
+                {/* TMDB's number is nobody's here: muted, never the gold of your own scores */}
+                <svg width="13" height="13" viewBox="0 0 24 24" fill="currentColor" className="text-muted" aria-hidden>
                   <path d="M12 3.5l2.6 5.3 5.9.9-4.3 4.1 1 5.8L12 17.9 6.8 19.6l1-5.8L3.5 9.7l5.9-.9L12 3.5Z" />
                 </svg>
-                <span className="font-mono text-[12px] font-bold text-gold">
+                <span className="font-mono text-[12px] font-bold text-muted">
                   {tmdbRating.toFixed(1)}
                 </span>
                 <span className="font-mono text-[10px] text-muted">TMDB</span>
@@ -716,20 +848,18 @@ export function TitleDetailScreen({
           </div>
         )}
 
-        {/* ---- actions first: inviting the group never hides below the fold ---- */}
+        {/* ---- actions first: the primary action never hides below the fold ---- */}
         {userId !== null && (
         <div className="mt-4 flex flex-col gap-3">
-          <CtaButton
-            onClick={() => setInviteOpen(true)}
-            disabled={groups.length === 0}
-            className="w-full py-3.5 text-[14px] disabled:opacity-50"
-          >
-            Invite a group to rate it
-          </CtaButton>
-          {groups.length === 0 && (
-            <p className="text-center font-mono text-[10px] text-muted">
-              Group rounds need a group first: create one on the Group tab.
-            </p>
+          {/* With a group, inviting it is the primary action. With none the
+              invite is not shown disabled: rating it solo takes the gold. */}
+          {groups.length > 0 && (
+            <CtaButton
+              onClick={() => setInviteOpen(true)}
+              className="w-full py-3.5 text-[14px]"
+            >
+              Invite a group to rate it
+            </CtaButton>
           )}
           {inviteOpen && (
             <GroupInviteSheet
@@ -747,6 +877,17 @@ export function TitleDetailScreen({
 
           {/* consolidated secondary actions: solo rate + save, one cluster */}
           <div className="flex items-stretch gap-3">
+            {groups.length === 0 && !myScores ? (
+              <CtaButton
+                onClick={rateFromActions}
+                className="flex flex-1 items-center justify-center gap-2 py-3 text-[13px]"
+              >
+                <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden>
+                  <path d="M12 3.5l2.6 5.3 5.9.9-4.3 4.1 1 5.8L12 17.9 6.8 19.6l1-5.8L3.5 9.7l5.9-.9L12 3.5Z" />
+                </svg>
+                Rate it solo
+              </CtaButton>
+            ) : (
             <button
               type="button"
               onClick={rateFromActions}
@@ -763,6 +904,7 @@ export function TitleDetailScreen({
                 ? `Solo ${formatScore(memberWeightedScore(myScores, myWeights))}, edit`
                 : 'Rate it solo'}
             </button>
+            )}
             {/* lists, playlists and chat cards hold films and shows, not their parts */}
             {!part && (
             <button
@@ -787,15 +929,16 @@ export function TitleDetailScreen({
 
           {!part && (
           <>
-          {/* ---- add to a playlist ---- */}
+          {/* ---- one row of two: add to a playlist, send it to someone ---- */}
+          <div className="grid grid-cols-2 gap-2">
           <button
             type="button"
             onClick={toggleListsOpen}
             aria-expanded={listsOpen}
-            className={`flex w-full items-center justify-center gap-1.5 rounded-full border py-2.5 text-[13px] font-semibold transition-colors ${
+            className={`flex min-h-11 items-center justify-center gap-1.5 rounded-full border px-2 py-1 text-[13px] font-semibold leading-tight transition-colors ${
               containing.size > 0
                 ? 'border-teal/40 bg-teal/10 text-teal'
-                : 'border-line text-muted hover:border-teal/50 hover:text-text'
+                : 'border-line text-muted hover:border-teal/50 hover:text-text active:bg-surface-2'
             }`}
           >
             <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden>
@@ -809,12 +952,10 @@ export function TitleDetailScreen({
               <path d="m6 9 6 6 6-6" />
             </svg>
           </button>
-
-          {/* ---- send it to someone ---- */}
           <button
             type="button"
             onClick={() => setShareOpen(true)}
-            className="flex w-full items-center justify-center gap-1.5 rounded-full border border-line py-2.5 text-[13px] font-semibold text-muted transition-colors hover:border-teal/50 hover:text-text active:bg-surface-2"
+            className="flex min-h-11 items-center justify-center gap-1.5 rounded-full border border-line px-2 py-1 text-[13px] font-semibold leading-tight text-muted transition-colors hover:border-teal/50 hover:text-text active:bg-surface-2"
           >
             <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden>
               <rect x="3" y="5" width="18" height="14" rx="2.5" />
@@ -822,21 +963,27 @@ export function TitleDetailScreen({
             </svg>
             Send to a chat
           </button>
-          {shareOpen && detail && (
-            <ShareToChatSheet
-              label={`${detail.name}${detail.year ? ` (${detail.year})` : ''}`}
-              // Resolved on send, so browsing the sheet never writes a row.
-              resolveShare={async () => ({
-                shareTitleId: await ensureTitleRow(titleInput(detail)),
-              })}
-              onClose={() => setShareOpen(false)}
-              onSent={() => setShareOpen(false)}
-            />
-          )}
+          </div>
+          {/* the playlist panel opens right under the row that holds its button */}
           {listsOpen && (
             <div className="mp-card rounded-2xl p-3">
               {myLists === null ? (
-                <p className="px-1 py-1 text-[12px] text-muted">Loading…</p>
+                listError ? (
+                  <div className="flex items-center justify-between gap-3 px-1">
+                    <p role="alert" className="text-[13px] leading-snug text-coral">
+                      {listError}
+                    </p>
+                    <button
+                      type="button"
+                      onClick={loadLists}
+                      className="min-h-11 shrink-0 rounded-full border border-line px-4 text-[12px] font-semibold text-muted transition-colors hover:text-text active:bg-surface-2"
+                    >
+                      Try again
+                    </button>
+                  </div>
+                ) : (
+                  <p className="px-1 py-1 text-[12px] text-muted">Loading…</p>
+                )
               ) : (
                 <>
                   {myLists.map((p) => {
@@ -880,6 +1027,9 @@ export function TitleDetailScreen({
                   {/* new list destination: yours, or a group watchlist */}
                   {groups.length > 0 && (
                     <div className="mt-2 flex flex-wrap items-center gap-1.5 border-t border-line/50 pt-2.5">
+                      <span className="mr-0.5 font-mono text-[10px] uppercase tracking-[0.14em] text-muted">
+                        Add to
+                      </span>
                       <button
                         type="button"
                         onClick={() => setNewListGroupId(null)}
@@ -929,11 +1079,38 @@ export function TitleDetailScreen({
                       {listBusyId === 'new' ? 'Adding…' : 'Create'}
                     </button>
                   </div>
+                  {listError && (
+                    <p role="alert" className="mt-2 px-1 text-[13px] leading-snug text-coral">
+                      {listError}
+                    </p>
+                  )}
+                  {/* a group watchlist is never public: the line is the personal list's alone */}
+                  {newListGroupId === null && (
+                    <p className="mt-2 px-1 text-[13px] leading-snug text-muted">
+                      New playlists are public on your profile. You can change that on the playlist.
+                    </p>
+                  )}
                 </>
               )}
             </div>
           )}
+          {shareOpen && detail && (
+            <ShareToChatSheet
+              label={`${detail.name}${detail.year ? ` (${detail.year})` : ''}`}
+              // Resolved on send, so browsing the sheet never writes a row.
+              resolveShare={async () => ({
+                shareTitleId: await ensureTitleRow(titleInput(detail)),
+              })}
+              onClose={() => setShareOpen(false)}
+              onSent={() => setShareOpen(false)}
+            />
+          )}
           </>
+          )}
+          {groups.length === 0 && (
+            <p className="text-center text-[13px] leading-snug text-muted">
+              Group rounds need a group first. Create one on the Rate tab.
+            </p>
           )}
         </div>
         )}
@@ -1037,7 +1214,7 @@ export function TitleDetailScreen({
                     <p className="font-mono text-[10px] text-muted">
                       {[formatAirDate(e.airDate), formatRuntime(e.runtimeMinutes)]
                         .filter(Boolean)
-                        .join(', ') || 'Not aired yet'}
+                        .join(', ') || 'Date unavailable'}
                     </p>
                   </div>
                   <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" className="shrink-0 text-muted" aria-hidden>
@@ -1074,13 +1251,20 @@ export function TitleDetailScreen({
         {/* ---- community rating (both crowds, each on their own rubric) ---- */}
         {userId !== null && (
         <section ref={communityRef} className="mt-7 scroll-mt-4">
-          <div className="mb-2.5 flex items-baseline justify-between px-1">
+          <div className="mb-2.5 px-1">
             <p className="text-[11px] font-semibold uppercase tracking-[0.2em] text-muted">
               Community rating
             </p>
-            <p className="font-mono text-[10px] text-muted">two crowds, two rubrics</p>
+            {showCrowds && (
+              <p className="mt-1 text-[13px] leading-snug text-muted">
+                Normies and Cinephiles score on different rubrics.
+              </p>
+            )}
           </div>
           <div className="mp-card rounded-[22px] p-5">
+            {/* the crowds' side: once anyone has rated, and never above your own open sliders */}
+            {showCrowds && (
+            <>
             <div className="grid grid-cols-2 gap-4">
               {(['casual', 'buff'] as const).map((m, i) => {
                 const crowd = modeScores?.[m]
@@ -1112,9 +1296,9 @@ export function TitleDetailScreen({
                 <button
                   key={f}
                   type="button"
-                  onClick={() => void switchHistFilter(f)}
+                  onClick={() => void loadHistogram(f)}
                   className={`rounded-full border px-2.5 py-1 text-[11px] font-semibold transition-colors ${
-                    histFilter === f
+                    (histPending ?? histFilter) === f
                       ? 'border-teal/50 bg-teal/10 text-teal'
                       : 'border-line text-muted hover:text-text'
                   }`}
@@ -1124,10 +1308,12 @@ export function TitleDetailScreen({
               ))}
             </div>
 
-            <CommunityHistogram bins={communityBins} mashed={histogramMashed} />
+            <CommunityHistogram bins={communityBins} mashed={histogramMashed} crowd={histFilter} />
+            </>
+            )}
 
             {!rating && (
-              <div className="mt-4 flex items-center justify-between gap-3 border-t border-line/60 pt-4">
+              <div className={`flex items-center justify-between gap-3 ${showCrowds ? 'mt-4 border-t border-line/60 pt-4' : ''}`}>
                 {myScores ? (
                   <p className="text-[13px] text-muted">
                     You rated it{' '}
@@ -1137,33 +1323,40 @@ export function TitleDetailScreen({
                   </p>
                 ) : (
                   <p className="text-[13px] leading-snug text-muted">
-                    Rate it yourself. It counts toward the community score.
+                    {showCrowds
+                      ? 'Rate it yourself. It counts toward the community score.'
+                      : modeScores !== null
+                        ? 'No ratings yet. Be the first.'
+                        : 'Rate it yourself.'}
                   </p>
                 )}
                 <div className="flex shrink-0 items-center gap-2">
                   {myScores && (
                     <button
                       type="button"
-                      onClick={() => setConfirmRemove(true)}
-                      className="rounded-full border border-line px-3 py-2 text-[12px] font-semibold text-muted transition-colors hover:border-coral/50 hover:text-coral"
+                      onClick={() => {
+                        setRatingError(null)
+                        setConfirmRemove(true)
+                      }}
+                      className="min-h-11 rounded-full border border-line px-3 text-[12px] font-semibold text-muted transition-colors hover:border-coral/50 hover:text-coral"
                     >
                       Remove
                     </button>
                   )}
                   <button
                     type="button"
-                    onClick={openRating}
-                    className="rounded-full border border-teal/40 bg-teal/10 px-4 py-2 text-[12px] font-semibold text-teal transition-colors hover:bg-teal/20"
+                    onClick={rateFromActions}
+                    className="min-h-11 rounded-full border border-teal/40 bg-teal/10 px-4 text-[12px] font-semibold text-teal transition-colors hover:bg-teal/20"
                   >
-                    {myScores ? 'Edit rating' : 'Rate it'}
+                    {myScores ? 'Edit rating' : 'Rate it solo'}
                   </button>
                 </div>
               </div>
             )}
 
             {confirmRemove && myScores && !rating && (
-              <div className="mt-3 flex items-center justify-between gap-3 rounded-2xl border border-coral/30 bg-coral/5 px-4 py-3">
-                <p className="text-[13px] leading-snug text-muted">
+              <div className="mt-3 flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-coral/30 bg-coral/5 px-4 py-3">
+                <p className="min-w-0 flex-1 text-[13px] leading-snug text-muted">
                   Remove your rating? It drops out of the community score.
                 </p>
                 <div className="flex shrink-0 items-center gap-2">
@@ -1183,13 +1376,20 @@ export function TitleDetailScreen({
                     {savingRating ? 'Removing…' : 'Remove'}
                   </button>
                 </div>
+                {/* a failed remove says so here, on its own line under the row */}
+                {ratingError && (
+                  <p role="alert" className="w-full text-[13px] leading-snug text-coral">
+                    {ratingError}
+                  </p>
+                )}
               </div>
             )}
 
+            {/* the editor is the whole card while it is open, so no divider above it */}
             {rating && (
-              <div className="mt-4 border-t border-line/60 pt-2">
+              <div>
                 {askGenre && soloGenre && (
-                  <div className="mt-2">
+                  <div className="mb-3">
                     <GenrePrompt
                       genre={soloGenre}
                       where="solo"
@@ -1197,13 +1397,20 @@ export function TitleDetailScreen({
                       onKeepStandard={() => void keepStandard(soloGenre)}
                       onMakeOwn={() => setGenreSheet(true)}
                     />
+                    {genreError && (
+                      <p role="alert" className="mt-2 text-[13px] leading-snug text-coral">
+                        {genreError}
+                      </p>
+                    )}
                   </div>
                 )}
-                <div className="flex items-baseline justify-between gap-3 pt-2.5">
+                <div className="flex items-baseline justify-between gap-3">
                   <p className="font-mono text-[10px] uppercase tracking-[0.14em] text-muted">
-                    {soloGenre ? `Your ${genreDef(soloGenre).label} card` : 'Your card'}
+                    {soloGenre ? `Your ${genreDef(soloGenre).label} rubric` : 'Your rubric'}
                   </p>
-                  {soloGenre && mode === 'buff' && !askGenre && (
+                  {/* not while your rubrics are unknown (the read failed): the
+                      sheet would start from the standard and overwrite yours */}
+                  {soloGenre && mode === 'buff' && !askGenre && myGenreRubrics !== null && (
                     <button
                       type="button"
                       onClick={() => setGenreSheet(true)}
@@ -1216,43 +1423,55 @@ export function TitleDetailScreen({
                 <p className="pt-1 text-[13px] leading-snug text-muted">
                   Score each part for what it's trying to be.
                 </p>
-                <CategoryLegend entries={soloRubric} className="mt-2" />
                 {soloRubric.map((entry, i) => (
                   <ScoreSliderRow
                     key={entry.key}
                     className={`py-3 ${i > 0 ? 'border-t border-line/40' : ''}`}
                     label={entry.label}
+                    // weights are a Cinephile's vocabulary; Normies get just the sliders
                     sub={
-                      <p className="mt-0.5 font-mono text-[10px] text-muted">
-                        weight {Math.round((entry.weight / soloWeightTotal) * 100)}%
-                      </p>
+                      mode === 'buff' ? (
+                        <p className="mt-0.5 font-mono text-[10px] text-muted">
+                          weight {Math.round((entry.weight / soloWeightTotal) * 100)}%
+                        </p>
+                      ) : undefined
                     }
                     value={soloScores[entry.key] ?? 5}
-                    onChange={(v) => setSoloScores((prev) => ({ ...prev, [entry.key]: v }))}
+                    onChange={(v) => {
+                      setTouched(true)
+                      setSoloScores((prev) => ({ ...prev, [entry.key]: v }))
+                    }}
                   />
                 ))}
-                <div className="mt-2 flex items-center justify-between border-t border-line/60 pt-3">
+                {/* wraps: the longer first-rating label drops the buttons to their own line */}
+                <div className="mt-2 flex flex-wrap items-center justify-between gap-2 border-t border-line/60 pt-3">
+                  {/* a failed save says so right above the button that failed */}
+                  {ratingError && (
+                    <p role="alert" className="w-full text-[13px] leading-snug text-coral">
+                      {ratingError}
+                    </p>
+                  )}
                   <span className="font-mono text-[10px] uppercase tracking-[0.14em] text-muted">
                     Your score{' '}
                     <span className="tabular text-gold">
                       {formatScore(memberWeightedScore(soloScores, soloWeights))}
                     </span>
                   </span>
-                  <div className="flex items-center gap-2">
+                  <div className="ml-auto flex items-center gap-2">
                     <button
                       type="button"
                       onClick={() => setRating(false)}
-                      className="rounded-full px-3 py-2 font-mono text-[10px] uppercase tracking-wide text-muted hover:text-text"
+                      className="min-h-11 rounded-full px-3 font-mono text-[10px] uppercase tracking-wide text-muted hover:text-text"
                     >
                       Cancel
                     </button>
                     <CtaButton
                       tone="teal"
                       onClick={() => void handleSaveRating()}
-                      disabled={savingRating}
+                      disabled={savingRating || !canSaveRating}
                       className="px-4 py-2 text-[12px]"
                     >
-                      {savingRating ? 'Saving…' : 'Save rating'}
+                      {savingRating ? 'Saving…' : canSaveRating ? 'Save rating' : 'Move a slider to rate'}
                     </CtaButton>
                   </div>
                 </div>
@@ -1262,11 +1481,11 @@ export function TitleDetailScreen({
         </section>
         )}
 
-        {genreSheet && soloGenre && userId !== null && (
+        {genreSheet && soloGenre && userId !== null && myGenreRubrics !== null && (
           <GenreRubricSheet
             userId={userId}
             genre={soloGenre}
-            initial={myGenreRubrics?.get(soloGenre) ?? null}
+            initial={myGenreRubrics.get(soloGenre) ?? null}
             onSaved={(rows) => {
               applyGenreChoice(soloGenre, rows)
               setGenreSheet(false)
@@ -1303,13 +1522,12 @@ export function TitleDetailScreen({
           </section>
         )}
 
-        {/* ---- cross-group Mashed history ---- */}
-        {userId !== null && (
+        {/* ---- cross-group Mashed history: only once a group of yours has a verdict ---- */}
+        {userId !== null && history.length > 0 && (
         <section className="mt-7">
           <p className="mb-2.5 text-[11px] font-semibold uppercase tracking-[0.2em] text-muted">
             Your groups’ verdicts
           </p>
-          {history.length > 0 ? (
             <div className="mp-card divide-y divide-line/50 overflow-hidden rounded-[22px]">
               {(() => {
                 // Combined verdict: the mean of the LATEST Mashed per group you
@@ -1369,7 +1587,7 @@ export function TitleDetailScreen({
                       </p>
                       <p className="font-mono text-[10px] text-muted">
                         {formatRevealed(entry.revealedAt)}
-                        {rerated ? ' · an earlier round' : ''}
+                        {rerated ? ', an earlier round' : ''}
                       </p>
                     </div>
                     <div className="shrink-0 text-right">
@@ -1399,11 +1617,6 @@ export function TitleDetailScreen({
                 )
               })}
             </div>
-          ) : (
-            <p className="px-1 text-[13px] leading-snug text-muted">
-              None of your groups has mashed this yet.
-            </p>
-          )}
         </section>
         )}
 
@@ -1416,6 +1629,13 @@ export function TitleDetailScreen({
             initialGroupId={discussGroupId}
             composerSeed={discussSeed}
             refreshKey={discussionRefresh}
+            roundGroupIds={history.map((h) => h.groupId)}
+            onRate={rateFromActions}
+            onOpenRound={(groupId) => {
+              const night = history.find((h) => h.groupId === groupId)
+              if (night && onOpenSession) onOpenSession(groupId, night.sessionId)
+              else onStartedSession(groupId)
+            }}
           />
         )}
       </div>

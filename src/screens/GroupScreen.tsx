@@ -86,6 +86,14 @@ interface GroupScreenProps {
    */
   openSessionId?: string | null
   onSessionOpened?: () => void
+  /**
+   * Bumped by the app when it comes back to the foreground or a push is
+   * tapped. Realtime does not replay what it missed, so the round, the vote,
+   * the join queue and the log load again.
+   */
+  refreshTick?: number
+  /** Start with Add friends open: the first thing a brand-new group needs. */
+  addFriendsOnMount?: boolean
 }
 
 // Live group view. Members + rubrics come from Postgres through RLS.
@@ -118,6 +126,8 @@ export function GroupScreen({
   onOpenHistory,
   openSessionId = null,
   onSessionOpened,
+  refreshTick,
+  addFriendsOnMount = false,
 }: GroupScreenProps) {
   const isOwner = group.role === 'owner'
   // Normie groups: one shared three-part rubric, no per-member editing.
@@ -135,10 +145,15 @@ export function GroupScreen({
   const [startOpen, setStartOpen] = useState(false)
   // A log row reopens that night in the panel (null = the latest round).
   const [viewSessionId, setViewSessionId] = useState<string | null>(null)
+  // Bumped when a round starts here, so the panel remounts onto the new round
+  // instead of waiting on a realtime echo that may not come.
+  const [roundNonce, setRoundNonce] = useState(0)
 
   const [others, setOthers] = useState<MemberRubric[]>([])
   const [saved, setSaved] = useState<GroupRubricRow[] | null>(null)
   const [rows, setRows] = useState<GroupRubricRow[] | null>(null)
+  // A failed rubric load, shown where the rubric would be (rows stays null).
+  const [rubricError, setRubricError] = useState<string | null>(null)
   const [log, setLog] = useState<GroupLogEntry[]>([])
   const [cred, setCred] = useState<Map<string, number>>(new Map())
   // The trophy shelf: wins the group voted for (round games, 20261003120000).
@@ -146,7 +161,11 @@ export function GroupScreen({
   // ---- shared watchlists ----
   const [watchlists, setWatchlists] = useState<PlaylistSummary[] | null>(null)
   const [newListName, setNewListName] = useState('')
+  // The name field waits behind "+ New watchlist": a brand-new group already
+  // has enough empty inputs asking what comes next.
+  const [newListOpen, setNewListOpen] = useState(false)
   const [listBusy, setListBusy] = useState(false)
+  const [listError, setListError] = useState<string | null>(null)
   const [recs, setRecs] = useState<{
     seed: string
     mediaType: 'movie' | 'tv'
@@ -168,11 +187,23 @@ export function GroupScreen({
   const [presetBusy, setPresetBusy] = useState(false)
 
   // ---- add members (owner) ----
-  const [showAdd, setShowAdd] = useState(false)
+  const [showAdd, setShowAdd] = useState(addFriendsOnMount)
   // ---- manage group (rename / remove / leave / delete) ----
   const [manageOpen, setManageOpen] = useState(false)
   const manageRef = useRef<HTMLElement | null>(null)
-  const settingsRef = useRef<HTMLDivElement | null>(null)
+  // "Start the next round" sits at the foot of a long reveal, and the picker
+  // opens just below it: bring it up and put the cursor in the search, or the
+  // tap looks like it did nothing.
+  const startRef = useRef<HTMLDivElement | null>(null)
+  useEffect(() => {
+    if (!startOpen) return
+    const el = startRef.current
+    if (!el) return
+    el.scrollIntoView({ behavior: 'smooth', block: 'start' })
+    el.querySelector<HTMLInputElement>('input[type="text"], input[type="search"]')?.focus({
+      preventScroll: true,
+    })
+  }, [startOpen])
   const [newName, setNewName] = useState(group.name)
   const [confirmRemoveId, setConfirmRemoveId] = useState<string | null>(null)
   const [confirmEnd, setConfirmEnd] = useState(false) // leave (member) / delete (owner)
@@ -181,17 +212,32 @@ export function GroupScreen({
   const [renamed, setRenamed] = useState(false)
 
 
+  // Every member's rubric for this group. Only the latest request lands. A
+  // refetch (members came or went) refreshes the others and leaves my sliders
+  // alone, since they may be mid-edit. `replaceMine` is for a first load, a
+  // retry, and a mode switch that rewrote every row on the server.
+  const rubricSeq = useRef(0)
+  const loadRubrics = useCallback(
+    async (replaceMine = true) => {
+      const seq = ++rubricSeq.current
+      setRubricError(null)
+      try {
+        const all = await fetchGroupRubrics(group.id)
+        if (seq !== rubricSeq.current) return
+        const mine = all.find((m) => m.userId === userId)?.rows ?? defaultRubricRows()
+        setSaved((prev) => (replaceMine || prev === null ? mine : prev))
+        setRows((prev) => (replaceMine || prev === null ? mine : prev))
+        setOthers(all.filter((m) => m.userId !== userId))
+      } catch {
+        if (seq === rubricSeq.current) setRubricError('Could not load the group rubric.')
+      }
+    },
+    [group.id, userId],
+  )
+
   useEffect(() => {
     let cancelled = false
-    fetchGroupRubrics(group.id)
-      .then((all) => {
-        if (cancelled) return
-        const mine = all.find((m) => m.userId === userId)?.rows ?? defaultRubricRows()
-        setSaved(mine)
-        setRows(mine)
-        setOthers(all.filter((m) => m.userId !== userId))
-      })
-      .catch((err) => !cancelled && setError(err instanceof Error ? err.message : 'Load failed'))
+    void loadRubrics()
     fetchMyRubricPresets(userId)
       .then((p) => !cancelled && setPresets(p))
       .catch(() => {})
@@ -201,18 +247,33 @@ export function GroupScreen({
       .then((m) => !cancelled && setCred(m))
       .catch(() => {})
     setTrophies([])
-    fetchGroupTrophies(group.id)
-      .then((t) => !cancelled && setTrophies(t))
-      .catch(() => {})
     // Shared watchlists: any member curates them.
     setWatchlists(null)
     fetchGroupPlaylists(group.id)
       .then((w) => !cancelled && setWatchlists(w))
       .catch(() => !cancelled && setWatchlists([]))
-    setRecs(null)
+    return () => {
+      cancelled = true
+      // anything still in flight belongs to the group we just left
+      rubricSeq.current += 1
+    }
+  }, [group.id, userId, loadRubrics])
+
+  // The log, its story door, the trophy shelf and the recommendations hang off
+  // one fetch. It runs on mount, when the round on the panel changes, and when
+  // the app says to look again, so a night that reveals while you sit on this
+  // tab lands in the log without leaving and coming back. Only the latest
+  // request lands.
+  const logSeq = useRef(0)
+  const refreshLog = useCallback(() => {
+    const seq = ++logSeq.current
+    const current = () => seq === logSeq.current
+    fetchGroupTrophies(group.id)
+      .then((t) => current() && setTrophies(t))
+      .catch(() => {})
     fetchGroupLog(group.id)
       .then((entries) => {
-        if (cancelled) return
+        if (!current()) return
         setLog(entries)
         // Recommendations seed from the group's best-rated title.
         const seed = [...entries]
@@ -226,7 +287,7 @@ export function GroupScreen({
         fetchRecommendations(seedTmdbId, seed.mediaType)
           .then(
             (items) =>
-              !cancelled &&
+              current() &&
               setRecs({
                 seed: seed.titleName,
                 mediaType: seed.mediaType,
@@ -236,10 +297,14 @@ export function GroupScreen({
           .catch(() => {})
       })
       .catch(() => {})
+  }, [group.id])
+  useEffect(() => {
+    setRecs(null)
+    refreshLog()
     return () => {
-      cancelled = true
+      logSeq.current += 1
     }
-  }, [group.id, userId])
+  }, [refreshLog])
 
   // A fight or a best-take vote just closed on the panel: recount the shelf.
   const refreshTrophies = useCallback(() => {
@@ -248,19 +313,43 @@ export function GroupScreen({
       .catch(() => {})
   }, [group.id])
 
+  // The app came back to the foreground or a push was tapped. Not on mount:
+  // the effect above has only just loaded all of this.
+  const seenTick = useRef(refreshTick)
+  useEffect(() => {
+    if (seenTick.current === refreshTick) return
+    seenTick.current = refreshTick
+    refreshLog()
+  }, [refreshTick, refreshLog])
+
+  // Members came or went, and the mash divides by everyone, so the sentence
+  // under the Mashed card and the preview are stale until the rubrics load
+  // again. An empty list is the member fetch still in flight, not a change.
+  const memberCount = members.length
+  const seenMemberCount = useRef(memberCount)
+  useEffect(() => {
+    if (memberCount === 0 || seenMemberCount.current === memberCount) return
+    const firstLoad = seenMemberCount.current === 0
+    seenMemberCount.current = memberCount
+    if (!firstLoad) void loadRubrics(false)
+  }, [memberCount, loadRubrics])
+
   // Manage panel state belongs to one group at a time.
   useEffect(() => {
     setManageOpen(false)
-    setNewName(group.name)
     setConfirmRemoveId(null)
     setConfirmEnd(false)
     setManageError(null)
     setRenamed(false)
     setViewSessionId(null)
-  }, [group.id, group.name])
+  }, [group.id])
+
+  // The name field follows the group's name on its own. Tied to the reset
+  // above, a successful rename snapped the panel shut before "Saved" showed.
+  useEffect(() => setNewName(group.name), [group.name])
 
   // A night handed back from the history screen. Consumed immediately, so
-  // clearing the banner ("Back to the latest") doesn't snap straight back.
+  // clearing the banner ("Back to the current round") doesn't snap straight back.
   useEffect(() => {
     if (!openSessionId) return
     setViewSessionId(openSessionId)
@@ -290,7 +379,8 @@ export function GroupScreen({
     setManageError(null)
     try {
       await renameGroup(group.id, name)
-      await onGroupsChanged()
+      // the rename stood, whatever the refresh does (see handleEndMembership)
+      await onGroupsChanged().catch(() => {})
       setRenamed(true)
       setTimeout(() => setRenamed(false), 2000)
     } catch (err) {
@@ -321,8 +411,6 @@ export function GroupScreen({
     try {
       if (isOwner) await deleteGroup(group.id)
       else await removeMember(group.id, userId)
-      await onGroupsChanged()
-      // this screen unmounts (or switches group) via the refreshed list
     } catch (err) {
       setManageError(
         err instanceof Error
@@ -331,6 +419,18 @@ export function GroupScreen({
             ? 'Could not delete the group'
             : 'Could not leave the group',
       )
+      setManageBusy(false)
+      return
+    }
+    // The write stood. A refresh that fails after it is not a failed delete
+    // (it used to be reported as one, for a group that was already gone).
+    try {
+      await onGroupsChanged()
+      // this screen unmounts (or switches group) via the refreshed list
+    } catch {
+      // The list is stale, not the write. Free the buttons: the same tap
+      // again deletes nothing and retries the refresh.
+      setConfirmEnd(false)
       setManageBusy(false)
     }
   }
@@ -342,19 +442,40 @@ export function GroupScreen({
     const name = newListName.trim()
     if (name.length === 0) return
     setListBusy(true)
+    setListError(null)
     try {
       await createPlaylist(userId, name, group.id)
-      setWatchlists(await fetchGroupPlaylists(group.id))
-      setNewListName('')
     } catch {
-      // non-fatal; the button re-enables
+      // Was swallowed: the button re-enabled and nothing said why.
+      setListError('Could not create that watchlist.')
+      setListBusy(false)
+      return
+    }
+    setNewListName('')
+    setNewListOpen(false)
+    try {
+      setWatchlists(await fetchGroupPlaylists(group.id))
+    } catch {
+      // it was created; the list catches up on the next load
     } finally {
       setListBusy(false)
     }
   }
 
-  // The gear next to the switcher: toggle the settings cluster (rubric,
-  // members, manage) and bring it into view when opening.
+  // A round started here. The panel may be on an earlier night, and the
+  // realtime echo that would flip it is not guaranteed, so go to the latest
+  // and remount the panel (its key carries the nonce) onto the new round.
+  function handleRoundStarted() {
+    setStartOpen(false)
+    setViewSessionId(null)
+    setRoundNonce((n) => n + 1)
+    window.scrollTo(0, 0)
+  }
+
+  // The header's Settings pill: swap between the round and the settings
+  // cluster (rubric, members, manage), landing at the top of the page either
+  // way. Scrolling the cluster itself into view pushed the header off screen,
+  // and with it the Done that closes this.
   function toggleSettings() {
     setSettingsOpen((open) => {
       const next = !open
@@ -363,12 +484,10 @@ export function GroupScreen({
         setConfirmEnd(false)
         setManageError(null)
         setNewName(group.name)
-        requestAnimationFrame(() =>
-          settingsRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' }),
-        )
       }
       return next
     })
+    window.scrollTo(0, 0)
   }
 
   const dirty = rows !== null && saved !== null && JSON.stringify(rows) !== JSON.stringify(saved)
@@ -384,6 +503,14 @@ export function GroupScreen({
       ? null
       : new Map(rows.filter((r) => r.enabled).map((r) => [r.key, r.weight]))
 
+  // A night reopened from the log, named by the same date its log row shows.
+  const viewedAt = viewSessionId
+    ? (log.find((e) => e.sessionId === viewSessionId)?.revealedAt ?? null)
+    : null
+  const viewedDate = viewedAt
+    ? new Date(viewedAt).toLocaleDateString(undefined, { month: 'short', day: 'numeric' })
+    : null
+
   // Confirmed switch: the DB trigger re-seeds every member's rubric for this
   // group, so tuned weights go. Past rounds keep their own snapshots.
   async function handleSwitchMode() {
@@ -392,19 +519,26 @@ export function GroupScreen({
     setModeError(null)
     try {
       await setGroupTasteMode(group.id, modeDraft)
-      setModeDraft(null)
-      await onGroupsChanged()
-      // rubrics were rewritten server-side; pull the new rows
-      const all = await fetchGroupRubrics(group.id)
-      setOthers(all.filter((m) => m.userId !== userId))
-      const mine = all.find((m) => m.userId === userId)?.rows ?? defaultRubricRows()
-      setSaved(mine)
-      setRows(mine.map((r) => ({ ...r })))
     } catch (err) {
+      // The confirm panel is still open, and it is where this message renders.
       setModeError(err instanceof Error ? err.message : 'Could not switch modes')
-    } finally {
       setModeBusy(false)
+      return
     }
+    // The switch stood. Everything after it is a refresh, and a refresh that
+    // fails is not a failed switch (it was reported as one, inside the panel
+    // that had just closed).
+    setModeDraft(null)
+    setModeBusy(false)
+    // rubrics were rewritten server-side: drop the old rows, pull the new
+    setSaved(null)
+    setRows(null)
+    try {
+      await onGroupsChanged()
+    } catch {
+      // the switch stood
+    }
+    await loadRubrics()
   }
 
   async function handleSave() {
@@ -445,7 +579,8 @@ export function GroupScreen({
                 }`}
               >
                 <GroupMark groupId={g.id} name={g.name} size={22} />
-                {g.name}
+                {/* capped: an 80-character name pushed the row off screen */}
+                <span className="max-w-[55vw] truncate">{g.name}</span>
               </button>
             )
           })}
@@ -464,10 +599,6 @@ export function GroupScreen({
       </div>
 
       <section className="order-[-2] mb-5">
-        <div className="mb-2 flex flex-wrap items-center justify-between gap-2 px-1">
-          <p className="min-w-0 break-words text-[15px] font-semibold">{group.name}</p>
-          <span className="text-[12px] text-muted">{members.length ? `${members.length} ${members.length === 1 ? 'member' : 'members'}` : 'Loading members…'}</span>
-        </div>
         <div className="flex flex-wrap gap-2">
           {isOwner && <button type="button" aria-expanded={showAdd} aria-controls="group-add-friends" onClick={() => setShowAdd((open) => !open)} className="min-h-11 rounded-full border border-teal/40 px-4 text-[13px] font-semibold text-teal">{showAdd ? 'Close add friends' : '+ Add friends'}</button>}
           <button type="button" onClick={() => {
@@ -476,12 +607,11 @@ export function GroupScreen({
             requestAnimationFrame(() => document.getElementById('group-rubric-editor')?.scrollIntoView({ block: 'start', behavior: 'auto' }))
           }} className="min-h-11 rounded-full border border-line px-4 text-[13px] font-semibold text-muted hover:text-text">{isCasual ? 'How this group scores' : 'Edit my rubric'}{dirty && <span className="ml-2 text-gold">Unsaved</span>}</button>
         </div>
-        {!isOwner && <p className="mt-2 px-1 text-[12px] text-muted">Ask {members.find((m) => m.role === 'owner')?.displayName ?? 'the group owner'} to add friends.</p>}
         {showAdd && isOwner && <div id="group-add-friends" className="mp-card mt-3 rounded-[22px] p-4"><AddGroupMembers key={group.id} group={group} userId={userId} onAdded={onMembersChanged} /></div>}
       </section>
 
       {/* People asking to join (an approval group's owner only; empty = nothing) */}
-      {isOwner && <JoinRequests key={group.id} groupId={group.id} userId={userId} onApproved={onMembersChanged} />}
+      {isOwner && <JoinRequests key={group.id} groupId={group.id} userId={userId} onApproved={onMembersChanged} refreshTick={refreshTick} />}
 
       {/* The settings control lives in the app header's top-right slot, the
           same place on every screen. It used to be an unlabelled cog pinned
@@ -491,18 +621,28 @@ export function GroupScreen({
         <SettingsButton open={settingsOpen} onClick={toggleSettings} />
       </HeaderAction>
 
-      {/* ---- viewing an earlier night from the log ---- */}
+      {/* Group settings is a view of its own: while it is open the round, the
+          log and the shelves step aside, so the cluster is not a 5000px
+          preamble to the page you came for. Collapsed, not unmounted: a live
+          round keeps its sliders and its poll. And not display: none, because
+          coming back from none replays every entrance animation. */}
+      <div className={settingsOpen ? 'invisible h-0 overflow-hidden' : 'contents'}>
+      {/* ---- a night reopened from the log. It can be the latest one, so the
+          copy names the night by its date and never calls it earlier ---- */}
       {viewSessionId && (
-        <div className="mp-rise mb-4 flex items-center justify-between gap-3 rounded-2xl border border-line bg-surface-2 px-4 py-2.5">
+        <div className="mp-rise mb-4 flex items-center justify-between gap-3 rounded-2xl border border-line bg-surface-2 py-0.5 pl-4 pr-3">
           <p className="min-w-0 text-[12px] leading-snug text-muted">
-            An earlier night from the log.
+            {viewedDate ? `From the log, ${viewedDate}.` : 'Reopened from the log.'}
           </p>
+          {/* the pill keeps its size; the button around it is the 44px target */}
           <button
             type="button"
             onClick={() => setViewSessionId(null)}
-            className="shrink-0 rounded-full border border-teal/40 bg-teal/10 px-3 py-1.5 text-[12px] font-semibold text-teal transition-colors hover:bg-teal/20"
+            className="group flex min-h-11 shrink-0 items-center"
           >
-            Back to the latest
+            <span className="rounded-full border border-teal/40 bg-teal/10 px-3 py-1.5 text-[12px] font-semibold text-teal transition-colors group-hover:bg-teal/20">
+              Back to the current round
+            </span>
           </button>
         </div>
       )}
@@ -510,17 +650,22 @@ export function GroupScreen({
       {/* ---- the group's round: score blind / the Reveal, in place ---- */}
       <div className="mb-7">
         <SessionPanel
+          // One mount per night, and a fresh one after a round starts here.
+          key={`${viewSessionId ?? 'latest'}:${roundNonce}`}
           group={group}
           members={members}
           userId={userId}
           viewSessionId={viewSessionId}
+          refreshTick={refreshTick}
+          onRoundChanged={refreshLog}
+          onRosterStale={onMembersChanged}
           onOpenTitle={onOpenTitle}
           startRound={
             <StartRound
               group={group}
               groups={groups}
               userId={userId}
-              onStarted={() => setStartOpen(false)}
+              onStarted={handleRoundStarted}
               onStartedInGroup={onStartedInGroup}
             />
           }
@@ -538,12 +683,12 @@ export function GroupScreen({
 
       {/* ---- pick the next one (opened from a revealed panel) ---- */}
       {startOpen && (
-        <div className="mb-7">
+        <div ref={startRef} className="mb-7 scroll-mt-4">
           <StartRound
             group={group}
             groups={groups}
             userId={userId}
-            onStarted={() => setStartOpen(false)}
+            onStarted={handleRoundStarted}
             onStartedInGroup={onStartedInGroup}
           />
         </div>
@@ -579,7 +724,7 @@ export function GroupScreen({
       )}
 
       {/* ---- what's next? the group votes on it ---- */}
-      <GroupPoll group={group} members={members} userId={userId} />
+      <GroupPoll group={group} members={members} userId={userId} refreshTick={refreshTick} />
 
       {/* ---- shared watchlists: what to watch next, curated together ---- */}
       <section className="mp-rise mb-7" style={{ animationDelay: '100ms' }}>
@@ -612,34 +757,59 @@ export function GroupScreen({
                   />
                 ))}
               </div>
-              <div className="flex items-center gap-1.5 border-t border-line/50 px-4 py-3">
-                <input
-                  type="text"
-                  maxLength={80}
-                  placeholder="New watchlist…"
-                  value={newListName}
-                  onChange={(e) => setNewListName(e.target.value)}
-                  onKeyDown={(e) => e.key === 'Enter' && void handleCreateWatchlist()}
-                  className={`flex-1 ${fieldClassSm}`}
-                />
+              <div className="border-t border-line/50 px-4">
                 <button
                   type="button"
-                  disabled={listBusy || newListName.trim().length === 0}
-                  onClick={() => void handleCreateWatchlist()}
-                  className="shrink-0 rounded-full border border-teal/40 bg-teal/10 px-3.5 py-2 text-[12px] font-semibold text-teal disabled:opacity-50"
+                  aria-expanded={newListOpen}
+                  aria-controls="group-new-watchlist"
+                  onClick={() => {
+                    setNewListOpen((open) => !open)
+                    setListError(null)
+                  }}
+                  className="flex min-h-11 w-full items-center text-left text-[13px] font-semibold text-teal"
                 >
-                  {listBusy ? 'Creating…' : 'Create'}
+                  + New watchlist
                 </button>
+                {newListOpen && (
+                  <div id="group-new-watchlist" className="pb-3">
+                    <div className="flex items-center gap-1.5">
+                      <input
+                        type="text"
+                        autoFocus
+                        maxLength={80}
+                        aria-label="Watchlist name"
+                        placeholder="New watchlist…"
+                        value={newListName}
+                        onChange={(e) => setNewListName(e.target.value)}
+                        onKeyDown={(e) => e.key === 'Enter' && void handleCreateWatchlist()}
+                        className={`min-h-11 flex-1 ${fieldClassSm}`}
+                      />
+                      <button
+                        type="button"
+                        disabled={listBusy || newListName.trim().length === 0}
+                        onClick={() => void handleCreateWatchlist()}
+                        className="min-h-11 shrink-0 rounded-full border border-teal/40 bg-teal/10 px-4 text-[12px] font-semibold text-teal disabled:opacity-50"
+                      >
+                        {listBusy ? 'Creating…' : 'Create'}
+                      </button>
+                    </div>
+                    {listError && (
+                      <p role="alert" className="mt-2 text-[13px] leading-snug text-coral">
+                        {listError}
+                      </p>
+                    )}
+                  </div>
+                )}
               </div>
             </>
           )}
         </div>
       </section>
+      </div>
 
       {/* ---- the settings cluster: rubric + members + manage (gear-gated) ---- */}
       {settingsOpen && (
-      <div ref={settingsRef} className="order-[-1] mb-7 scroll-mt-4">
-      {isOwner && <GroupDiscoverySettings key={group.id} groupId={group.id} />}
+      <div className="order-[-1] mb-7">
       {/* ---- How this group scores (the mode) ---- */}
       <section id={isCasual ? 'group-rubric-editor' : undefined} className="mp-rise scroll-mt-5" style={{ animationDelay: '100ms' }}>
         <div className="mb-3 flex items-baseline justify-between px-1">
@@ -652,10 +822,8 @@ export function GroupScreen({
         </div>
         <div className="mp-card rounded-[26px] p-5">
           <p className="text-[13px] leading-snug text-muted">
-            {TASTE_MODES[group.tasteMode].blurb}{' '}
-            {isCasual
-              ? 'Everyone scores the same three categories, so there is nothing to set up.'
-              : 'Everyone tunes their own weights and the group scores with the mash.'}
+            {TASTE_MODES[group.tasteMode].blurb}
+            {isCasual && ' Everyone scores the same three categories, so there is nothing to set up.'}
           </p>
           {/* The door out of the simple mode. Casual groups hide the editor
               entirely, so without this there is no sign the depth exists. */}
@@ -741,7 +909,22 @@ export function GroupScreen({
           </p>
         )}
         <div className="mp-card rounded-[26px] px-5 py-1">
-          {effective.length === 0 ? (
+          {rows === null && rubricError ? (
+            // Used to say "Loading…" forever, with the reason hidden inside
+            // the editor below.
+            <div className="py-4">
+              <p role="alert" className="text-[13px] leading-snug text-coral">
+                {rubricError}
+              </p>
+              <button
+                type="button"
+                onClick={() => void loadRubrics()}
+                className="mt-2 min-h-11 rounded-full border border-line px-5 text-[12px] font-semibold text-muted transition-colors hover:text-text active:bg-surface-2"
+              >
+                Try again
+              </button>
+            </div>
+          ) : effective.length === 0 ? (
             <p className="py-4 text-[13px] text-muted">Loading…</p>
           ) : (
             effective.map((row, i) => (
@@ -772,14 +955,18 @@ export function GroupScreen({
             ))
           )}
         </div>
-        <p className="mt-3 px-2 text-[13px] leading-snug text-muted">
-          {isCasual
-            ? 'Every member scores these three, and a genre night adds its own category on top.'
-            : `Every category is divided by all ${others.length + 1} member${others.length === 0 ? '' : 's'}, whether or not they carry it, so a category only you picked lands about ${others.length + 1}× smaller than you set it.`}
-        </p>
+        {/* The one place the mash is explained. With nobody to divide by it
+            read "all 1 member, about 1× smaller", so a solo group skips it. */}
+        {(isCasual || others.length > 0) && (
+          <p className="mt-3 px-2 text-[13px] leading-snug text-muted">
+            {isCasual
+              ? 'Every member scores these three, and a genre night adds its own category on top.'
+              : `Every category is divided by all ${others.length + 1} members, whether or not they carry it, so a category only you picked lands about ${others.length + 1}× smaller than you set it.`}
+          </p>
+        )}
         {!isCasual && (
           // The single most common misread: these look like percentages.
-          <p className="mt-1.5 px-2 text-[13px] leading-snug text-muted">
+          <p className={`${others.length > 0 ? 'mt-1.5' : 'mt-3'} px-2 text-[13px] leading-snug text-muted`}>
             Only the ratios matter. Sliding everything up changes nothing.
           </p>
         )}
@@ -805,7 +992,7 @@ export function GroupScreen({
       <section id="group-rubric-editor" className="mp-rise mt-5 scroll-mt-5">
         <div className="mb-3 flex items-baseline justify-between px-1">
           <p className="text-[11px] font-semibold uppercase tracking-[0.2em] text-muted">
-            My weights for this group
+            My rubric for this group
           </p>
           <p className="tabular font-mono text-[10px] text-muted">
             total <span className={total === 0 ? 'text-coral' : 'text-text'}>{total}</span>
@@ -815,10 +1002,10 @@ export function GroupScreen({
         {/* ---- pick a saved starting point before editing the sliders ---- */}
         <div className="mt-4">
           <p className="mb-2 px-1 text-[10px] font-semibold uppercase tracking-[0.2em] text-muted">
-            Load a saved rubric
+            Start from a saved rubric
           </p>
           <p className="mb-2 px-1 text-[12px] leading-snug text-muted">
-            Loads categories and weights into this editor. Tap Save group weights to apply them to future rounds.
+            Loads categories and weights into this editor. Tap Save my rubric to apply them to future rounds.
           </p>
           <div className="flex flex-col gap-1.5">
             <div className="flex items-center gap-1.5">
@@ -909,13 +1096,30 @@ export function GroupScreen({
         </div>
 
         <div className="mp-card mt-4 rounded-[26px] p-5">
-          {rows === null ? <p className="text-[13px] text-muted">Loading rubric…</p> : <RubricRowsEditor rows={rows} onChange={setRows} disabled={busy} />}
+          {rows === null ? <p className="text-[13px] text-muted">{rubricError ?? 'Loading rubric…'}</p> : <RubricRowsEditor rows={rows} onChange={setRows} disabled={busy} />}
         </div>
 
         {error && (
           <p role="alert" className="mt-3 px-2 text-[13px] leading-snug text-coral">
             {error}
           </p>
+        )}
+
+        {/* The primary action sits right under the sliders it saves. The copy
+            link and the note about the favourite come after it. */}
+        {justSaved ? (
+          <div className="mt-4 w-full rounded-full border border-teal/30 bg-teal/10 py-3 text-center text-[13px] font-bold text-teal">
+            Saved ✓
+          </div>
+        ) : (
+          <CtaButton
+            tone="teal"
+            disabled={busy || !dirty || total === 0}
+            onClick={() => void handleSave()}
+            className="mt-4 w-full py-3 text-[13px] disabled:opacity-45"
+          >
+            {busy ? 'Saving…' : 'Save my rubric'}
+          </CtaButton>
         )}
 
         <div className="mt-4">
@@ -965,27 +1169,12 @@ export function GroupScreen({
             Your ★ favorite is used when you join or create a {TASTE_MODES.buff.plural} group. Edit, rename, and organize saved rubrics on Profile → Personal rubrics.
           </p>
         </div>
-
-        {justSaved ? (
-          <div className="mt-3 w-full rounded-full border border-teal/30 bg-teal/10 py-3 text-center text-[13px] font-bold text-teal">
-            Saved ✓
-          </div>
-        ) : (
-          <CtaButton
-            tone="teal"
-            disabled={busy || !dirty || total === 0}
-            onClick={() => void handleSave()}
-            className="mt-3 w-full py-3 text-[13px] disabled:opacity-45"
-          >
-            {busy ? 'Saving…' : 'Save group weights'}
-          </CtaButton>
-        )}
-        <p className="mt-3 px-2 text-[13px] leading-snug text-muted">
-          Every member sets their own rubric; the group scores with the mash of everyone's,
-          above. New sessions use it, and past reveals keep the rubric they were scored under.
-        </p>
       </section>
       )}
+
+      {/* ---- Who can find and join: beside Members, since both answer who is
+          in the group ---- */}
+      {isOwner && <GroupDiscoverySettings key={group.id} groupId={group.id} />}
 
       {/* ---- Members + settings: the admin corner, deliberately last ---- */}
       <section ref={manageRef} className="mp-rise mt-7 scroll-mt-4" style={{ animationDelay: '180ms' }}>
@@ -993,29 +1182,55 @@ export function GroupScreen({
           <p className="text-[11px] font-semibold uppercase tracking-[0.2em] text-muted">
             Members <span className="tabular ml-1 font-mono text-[10px]">{members.length || ''}</span>
           </p>
-          <button
-            type="button"
-            onClick={() => {
-              setManageOpen((o) => !o)
-              setConfirmRemoveId(null)
-              setConfirmEnd(false)
-              setManageError(null)
-              setNewName(group.name)
-            }}
-            aria-expanded={manageOpen}
-            className={`flex items-center gap-1.5 rounded-full border px-3 py-1.5 font-mono text-[10px] uppercase tracking-[0.14em] transition-colors ${
-              manageOpen
-                ? 'border-teal/40 bg-teal/10 text-teal'
-                : 'border-line text-muted hover:text-text'
-            }`}
-          >
-            <GearIcon size={11} />
-            {/* NOT "Settings" — the header gear owns that word. This one only
-                opens rename / add / remove / leave. */}
-            {manageOpen ? 'Done' : 'Manage'}
-          </button>
+          {/* Owners only: for a member this pill opened onto a single Leave
+              button, which now sits under the list. The pill keeps its size;
+              the button around it is the 44px target (-my-2 keeps the row's
+              height). */}
+          {isOwner && (
+            <button
+              type="button"
+              onClick={() => {
+                setManageOpen((o) => !o)
+                setConfirmRemoveId(null)
+                setConfirmEnd(false)
+                setManageError(null)
+                setNewName(group.name)
+              }}
+              aria-expanded={manageOpen}
+              className="group -my-2 flex min-h-11 items-center"
+            >
+              <span
+                className={`flex items-center gap-1.5 rounded-full border px-3 py-1.5 font-mono text-[10px] uppercase tracking-[0.14em] transition-colors ${
+                  manageOpen
+                    ? 'border-teal/40 bg-teal/10 text-teal'
+                    : 'border-line text-muted group-hover:text-text'
+                }`}
+              >
+                <GearIcon size={11} />
+                {/* NOT "Settings": the header pill owns that word. This one
+                    only opens rename / remove / delete. */}
+                {manageOpen ? 'Done' : 'Manage'}
+              </span>
+            </button>
+          )}
         </div>
         <div className="mp-card rounded-[26px] px-4">
+          {/* Adding sits where the members are. It opens the same disclosure as
+              the pill at the top of the page, so go up to it. */}
+          {isOwner && (
+            <button
+              type="button"
+              aria-expanded={showAdd}
+              aria-controls="group-add-friends"
+              onClick={() => {
+                setShowAdd(true)
+                window.scrollTo(0, 0)
+              }}
+              className="flex min-h-11 w-full items-center border-b border-line/50 py-3.5 text-left text-[13px] font-semibold text-teal"
+            >
+              + Add friends
+            </button>
+          )}
           <ul>
             {members.map((m, i) => {
               const isYou = m.userId === userId
@@ -1062,11 +1277,14 @@ export function GroupScreen({
                           setConfirmRemoveId((prev) => (prev === m.userId ? null : m.userId))
                         }
                         aria-label={`Remove ${m.displayName}`}
-                        className="grid h-8 w-8 shrink-0 place-items-center rounded-full border border-line text-muted transition-colors hover:border-coral/50 hover:text-coral disabled:opacity-50"
+                        // the 32px circle keeps its look inside a 44px target
+                        className="group -mr-1.5 grid h-11 w-11 shrink-0 place-items-center disabled:opacity-50"
                       >
-                        <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" aria-hidden>
-                          <path d="M6 6l12 12M18 6 6 18" />
-                        </svg>
+                        <span className="grid h-8 w-8 place-items-center rounded-full border border-line text-muted transition-colors group-hover:border-coral/50 group-hover:text-coral">
+                          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" aria-hidden>
+                            <path d="M6 6l12 12M18 6 6 18" />
+                          </svg>
+                        </span>
                       </button>
                     )}
                   </div>
@@ -1103,9 +1321,10 @@ export function GroupScreen({
           </ul>
         </div>
 
-        {/* ---- manage panel: rename (owner), leave / delete ---- */}
-        {manageOpen && (
-          <div className="mp-rise mt-4">
+        {/* ---- owner: the manage panel (rename, delete). Member: the one
+            thing it ever held for them, Leave, straight under the list ---- */}
+        {(manageOpen || !isOwner) && (
+          <div className={isOwner ? 'mp-rise mt-4' : undefined}>
             {isOwner && (
               <div className="mp-card rounded-2xl p-4">
                 <p className="mb-2 text-[10px] font-semibold uppercase tracking-[0.2em] text-muted">
@@ -1139,7 +1358,7 @@ export function GroupScreen({
                 type="button"
                 disabled={manageBusy}
                 onClick={() => setConfirmEnd(true)}
-                className="mt-3 flex w-full items-center justify-center gap-2 rounded-full border border-line py-2.5 text-[12px] font-semibold text-muted transition-colors hover:border-coral/50 hover:text-coral disabled:opacity-50"
+                className="mt-3 flex min-h-11 w-full items-center justify-center gap-2 rounded-full border border-line py-2.5 text-[12px] font-semibold text-muted transition-colors hover:border-coral/50 hover:text-coral disabled:opacity-50"
               >
                 {isOwner ? 'Delete this group' : `Leave ${group.name}`}
               </button>
@@ -1191,13 +1410,18 @@ export function GroupScreen({
             )}
           </div>
         )}
-
-        {!isOwner && !manageOpen && (
-          <p className="mt-3 px-2 text-[13px] leading-snug text-muted">
-            Only the group owner can add members.
-          </p>
-        )}
       </section>
+      {/* The header's Done is a long scroll away by now. */}
+      <button
+        type="button"
+        onClick={() => {
+          setSettingsOpen(false)
+          window.scrollTo(0, 0)
+        }}
+        className="mt-8 min-h-12 w-full rounded-full border border-line text-[14px] font-semibold text-text transition-colors hover:border-teal/50 active:bg-surface-2"
+      >
+        Done, back to the round
+      </button>
       </div>
       )}
     </div>

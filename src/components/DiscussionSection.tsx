@@ -38,10 +38,19 @@ interface DiscussionSectionProps {
   userId: string
   /** Open on this group's thread (deep link from the reveal panel). */
   initialGroupId?: string | null
+  /**
+   * The viewer's groups that have a round on this title. With no deep link
+   * the section opens on the first of them, else on Everyone.
+   */
+  roundGroupIds?: readonly string[]
   /** Composer placeholder seed (e.g. the reveal's clash headline). */
   composerSeed?: string | null
   /** Bump when something outside changed the gate (e.g. a rating saved). */
   refreshKey?: number
+  /** Open the solo rating (offered where the public thread asks for one). */
+  onRate?: () => void
+  /** Open this group's round (offered where its thread is sealed). */
+  onOpenRound?: (groupId: string) => void
 }
 
 const REACTIONS: { kind: ReactionKind; glyph: string; label: string }[] = [
@@ -59,12 +68,18 @@ export function DiscussionSection({
   groups,
   userId,
   initialGroupId = null,
+  roundGroupIds,
   composerSeed = null,
   refreshKey = 0,
+  onRate,
+  onOpenRound,
 }: DiscussionSectionProps) {
-  // null scope = Everyone (the public takes)
+  // null scope = Everyone (the public takes). A group's thread opens first
+  // only for the deep link, or for a group with a round on this title. "One
+  // group means that group" put a new member on their starter group's empty
+  // private thread on every title, with everyone's takes a tab away.
   const [scope, setScope] = useState<string | null>(
-    initialGroupId ?? (groups.length === 1 ? groups[0].id : null),
+    () => initialGroupId ?? groups.find((g) => roundGroupIds?.includes(g.id))?.id ?? null,
   )
   const [titleRowId, setTitleRowId] = useState<string | null | undefined>(undefined)
   const [comments, setComments] = useState<DiscussionComment[] | undefined>(undefined)
@@ -77,11 +92,23 @@ export function DiscussionSection({
   /** Comment id whose reactions are mid-flight (disables that row's chips). */
   const [reactBusyId, setReactBusyId] = useState<string | null>(null)
   const [error, setError] = useState<string | null>(null)
+  // A failed read (the row lookup, or the thread itself), kept apart from
+  // `error`, which any action clears: this one stands in for the loading line
+  // and carries the retry.
+  const [loadError, setLoadError] = useState<string | null>(null)
+  /** Bumped by "Try again" to re-run a failed row lookup. */
+  const [lookupTry, setLookupTry] = useState(0)
   const [termsOpen, setTermsOpen] = useState(false)
+  /** Why agreeing failed. Shown in the dialog: the card is behind its overlay. */
+  const [termsError, setTermsError] = useState<string | null>(null)
+  /** The post that hit the terms gate, re-sent as it was once they agree. */
+  const gatedPost = useRef<{ parentId: string | null; text: string } | null>(null)
   const [menuFor, setMenuFor] = useState<string | null>(null)
   const [confirmAction, setConfirmAction] = useState<
     { kind: 'report' | 'block' | 'delete'; comment: DiscussionComment } | null
   >(null)
+  /** Comments reported in this visit: each one shows its acknowledgement. */
+  const [reportedIds, setReportedIds] = useState<ReadonlySet<string>>(() => new Set())
   const sectionRef = useRef<HTMLElement | null>(null)
   // Tokens: whether a public take on this film can still earn (the server's
   // answer, so the hint never promises what it will not pay).
@@ -109,6 +136,7 @@ export function DiscussionSection({
   useEffect(() => {
     let cancelled = false
     setTitleRowId(undefined)
+    setLoadError(null)
     if (title.tmdbId === null) {
       setTitleRowId(null)
       return
@@ -116,15 +144,29 @@ export function DiscussionSection({
     const part = partSeason === null ? null : { season: partSeason, episode: partEpisode }
     fetchTitleRowId(title.tmdbId, title.mediaType, part)
       .then((id) => !cancelled && setTitleRowId(id))
-      .catch(() => !cancelled && setTitleRowId(null))
+      // A failed lookup is not "nobody has touched this title": answering null
+      // made a busy thread read as empty. The row stays unresolved, with a retry.
+      .catch(
+        (err: unknown) =>
+          !cancelled &&
+          setLoadError(err instanceof Error ? err.message : 'Could not load the discussion'),
+      )
     return () => {
       cancelled = true
     }
-  }, [title.tmdbId, title.mediaType, partSeason, partEpisode, refreshKey])
+  }, [title.tmdbId, title.mediaType, partSeason, partEpisode, refreshKey, lookupTry])
 
-  const load = useCallback(async () => {
-    if (titleRowId === undefined) return
-    if (titleRowId === null) {
+  // Newest call wins: a slower answer for the tab you left must not paint
+  // over the one you are on.
+  const loadSeq = useRef(0)
+  const load = useCallback(async (rowOverride?: string) => {
+    const seq = ++loadSeq.current
+    // a first post makes the row, and the poster's closure still holds null
+    const rowId = rowOverride ?? titleRowId
+    if (rowId === undefined) return
+    // a fresh attempt: the last failure no longer describes this one
+    setLoadError(null)
+    if (rowId === null) {
       // nobody has touched this title yet: an empty, open thread
       setComments([])
       setGate({ openForMe: true, rated: false, termsAccepted: true })
@@ -133,20 +175,29 @@ export function DiscussionSection({
     }
     try {
       const [list, g, credMap] = await Promise.all([
-        fetchDiscussion(titleRowId, scope, userId),
-        fetchDiscussionGate(titleRowId, scope),
+        fetchDiscussion(rowId, scope, userId),
+        fetchDiscussionGate(rowId, scope),
         scope ? fetchGroupCred(scope).catch(() => new Map<string, number>()) : Promise.resolve(new Map<string, number>()),
       ])
+      if (seq !== loadSeq.current) return
       setComments(list)
       setGate(g)
       setCred(credMap)
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Could not load the discussion')
+      if (seq !== loadSeq.current) return
+      setLoadError(err instanceof Error ? err.message : 'Could not load the discussion')
     }
   }, [titleRowId, scope, userId])
 
+  // Handlers await a write before they reload, and the tab can change while
+  // they wait. They reload through this, so it is always the thread on screen.
+  const loadLatest = useRef(load)
   useEffect(() => {
+    loadLatest.current = load
     setComments(undefined)
+    // the last thread's gate must not speak for this one: a sealed group's
+    // panel sat over the next tab's open thread until its own gate landed
+    setGate(null)
     setError(null)
     setReplyTo(null)
     setMenuFor(null)
@@ -171,6 +222,13 @@ export function DiscussionSection({
     )
   }, [initialGroupId, comments])
 
+  // "Try again" on a failed read. With no row id it was the lookup that
+  // failed, so that runs again; otherwise the thread does.
+  function retryLoad() {
+    if (titleRowId === undefined) setLookupTry((n) => n + 1)
+    else void load()
+  }
+
   async function submit(parentId: string | null, text: string) {
     const trimmed = text.trim()
     if (trimmed.length === 0 || busy) return
@@ -189,10 +247,15 @@ export function DiscussionSection({
         if (scope === null) setTakeOpen(false)
       }
       void refreshRewards(userId)
-      await load()
+      // By row id: a first post starts with no row, and reloading without one
+      // painted "nothing yet" over the comment just sent, its box now empty.
+      await loadLatest.current(rowId)
     } catch (err) {
       const message = err instanceof Error ? err.message : 'Could not post that'
       if (message.includes('accept the community terms')) {
+        // remember which composer hit the gate: agreeing re-sends that one
+        gatedPost.current = { parentId, text: trimmed }
+        setTermsError(null)
         setTermsOpen(true)
       } else {
         setError(message)
@@ -204,13 +267,19 @@ export function DiscussionSection({
 
   async function agreeToTerms() {
     setBusy(true)
+    setTermsError(null)
     try {
       await acceptDiscussionTerms()
       setTermsOpen(false)
-      // re-send whichever composer was in flight
-      await submit(replyTo, replyTo ? replyBody : body)
+      // re-send the composer that hit the gate, which is not always the open
+      // one: a reply box left open used to go out in place of the top-level post
+      const pending = gatedPost.current
+      gatedPost.current = null
+      if (pending) await submit(pending.parentId, pending.text)
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Could not save that')
+      // only the agreement lands here (submit reports its own failures), and
+      // the dialog is still up: say it there, not on the card behind it
+      setTermsError(err instanceof Error ? err.message : 'Could not save that')
     } finally {
       setBusy(false)
     }
@@ -225,7 +294,7 @@ export function DiscussionSection({
     try {
       if (comment.myReaction === kind) await clearReaction(comment.id, userId)
       else await setReaction(comment.id, userId, kind)
-      await load()
+      await loadLatest.current()
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Could not react')
     } finally {
@@ -239,15 +308,19 @@ export function DiscussionSection({
     setError(null)
     try {
       if (confirmAction.kind === 'report') {
-        await reportComment(confirmAction.comment.id, userId, null)
+        const reportedId = confirmAction.comment.id
+        await reportComment(reportedId, userId, null)
+        setReportedIds((prev) => new Set(prev).add(reportedId))
       } else if (confirmAction.kind === 'block') {
         await blockUser(userId, confirmAction.comment.authorId)
       } else {
         await deleteComment(confirmAction.comment.id)
       }
       setConfirmAction(null)
-      setMenuFor(null)
-      await load()
+      // a report keeps its menu open: the acknowledgement stands where Report
+      // was (closing it left no sign that anything had happened)
+      if (confirmAction.kind !== 'report') setMenuFor(null)
+      await loadLatest.current()
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Could not do that')
     } finally {
@@ -365,7 +438,7 @@ export function DiscussionSection({
             )}
 
             {menuFor === c.id && !confirmAction && (
-              <div className="mt-2 flex flex-wrap gap-1.5">
+              <div className="mt-2 flex flex-wrap items-center gap-1.5">
                 {c.authorId === userId ? (
                   <button
                     type="button"
@@ -376,13 +449,19 @@ export function DiscussionSection({
                   </button>
                 ) : (
                   <>
-                    <button
-                      type="button"
-                      onClick={() => setConfirmAction({ kind: 'report', comment: c })}
-                      className="rounded-full border border-line px-3 py-1 text-[12px] font-semibold text-muted transition-colors hover:border-coral/50 hover:text-coral"
-                    >
-                      Report
-                    </button>
+                    {reportedIds.has(c.id) ? (
+                      <p role="status" className="text-[13px] leading-snug text-muted">
+                        Reported. It goes to review.
+                      </p>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={() => setConfirmAction({ kind: 'report', comment: c })}
+                        className="rounded-full border border-line px-3 py-1 text-[12px] font-semibold text-muted transition-colors hover:border-coral/50 hover:text-coral"
+                      >
+                        Report
+                      </button>
+                    )}
                     <button
                       type="button"
                       onClick={() => setConfirmAction({ kind: 'block', comment: c })}
@@ -464,23 +543,8 @@ export function DiscussionSection({
         Discussion
       </p>
 
-      {/* scope: your groups' private threads, then everyone's takes */}
+      {/* scope: everyone's takes first, then your groups' private threads */}
       <div className="mb-3 flex gap-1.5 overflow-x-auto pb-1 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
-        {groups.map((g) => (
-          <button
-            key={g.id}
-            type="button"
-            onClick={() => setScope(g.id)}
-            className={`flex shrink-0 items-center gap-2 rounded-full border py-1.5 pl-1.5 pr-3.5 text-[12px] font-semibold transition-colors ${
-              scope === g.id
-                ? 'border-teal/50 bg-teal/10 text-teal'
-                : 'border-line bg-surface-2 text-muted hover:text-text'
-            }`}
-          >
-            <GroupMark groupId={g.id} name={g.name} size={22} />
-            {g.name}
-          </button>
-        ))}
         <button
           type="button"
           onClick={() => setScope(null)}
@@ -496,6 +560,21 @@ export function DiscussionSection({
           </svg>
           Everyone
         </button>
+        {groups.map((g) => (
+          <button
+            key={g.id}
+            type="button"
+            onClick={() => setScope(g.id)}
+            className={`flex shrink-0 items-center gap-2 rounded-full border py-1.5 pl-1.5 pr-3.5 text-[12px] font-semibold transition-colors ${
+              scope === g.id
+                ? 'border-teal/50 bg-teal/10 text-teal'
+                : 'border-line bg-surface-2 text-muted hover:text-text'
+            }`}
+          >
+            <GroupMark groupId={g.id} name={g.name} size={22} />
+            {g.name}
+          </button>
+        ))}
       </div>
 
       <div className="mp-card rounded-[26px] px-5 py-4">
@@ -506,11 +585,23 @@ export function DiscussionSection({
               <path d="M8 10V7a4 4 0 0 1 8 0v3" />
             </svg>
             <p className="mt-2 text-[13px] leading-snug text-muted">
-              Sealed while the round is live. Lock in your scores and the debrief opens.
+              This thread opens once the round is revealed and your scores are locked in.
             </p>
+            {onOpenRound && (
+              <button
+                type="button"
+                onClick={() => onOpenRound(scope)}
+                className="mt-3 min-h-11 rounded-full border border-teal/40 bg-teal/10 px-4 text-[13px] font-semibold text-teal transition-transform active:scale-[0.98]"
+              >
+                Go to the round
+              </button>
+            )}
           </div>
         ) : comments === undefined ? (
-          <p className="py-4 text-center text-[13px] text-muted">Loading…</p>
+          // a failed read says so below, with its retry: no loading line then
+          loadError === null && (
+            <p className="py-4 text-center text-[13px] text-muted">Loading…</p>
+          )
         ) : (
           <>
             {topLevel.length === 0 && (
@@ -518,7 +609,9 @@ export function DiscussionSection({
                 <Sticker name="shouting" className="h-16" />
                 <p className="text-[13px] leading-snug text-muted">
                   {scope === null
-                    ? 'No takes yet. Rate it and drop the first one.'
+                    ? gate?.rated
+                      ? 'No takes yet. Drop the first one.'
+                      : 'No takes yet. Rate it and drop the first one.'
                     : 'Nothing yet. Say the thing you said out loud during the credits.'}
                 </p>
               </div>
@@ -526,10 +619,21 @@ export function DiscussionSection({
             {topLevel.map((c) => renderComment(c, false))}
 
             {publicUnrated ? (
-              <p className="mt-3 border-t border-line/40 pt-3 text-[13px] leading-snug text-muted">
-                Takes here come from people who rated it. Rate it solo or mash it with a
-                group to join in.
-              </p>
+              <>
+                <p className="mt-3 border-t border-line/40 pt-3 text-[13px] leading-snug text-muted">
+                  Takes here come from people who rated it. Rate it solo or with a group to
+                  join in.
+                </p>
+                {onRate && (
+                  <button
+                    type="button"
+                    onClick={() => onRate()}
+                    className="mt-2.5 min-h-11 rounded-full border border-gold/30 bg-gold/10 px-4 text-[13px] font-semibold text-gold transition-transform active:scale-[0.98]"
+                  >
+                    Rate it solo
+                  </button>
+                )}
+              </>
             ) : (
               <div className="mt-3 flex items-start gap-1.5 border-t border-line/40 pt-3">
                 <textarea
@@ -576,6 +680,20 @@ export function DiscussionSection({
             )}
           </>
         )}
+        {loadError && (
+          <div className={comments === undefined ? 'py-4 text-center' : 'mt-3'}>
+            <p role="alert" className="text-[13px] leading-snug text-coral">
+              {loadError}
+            </p>
+            <button
+              type="button"
+              onClick={retryLoad}
+              className="mt-3 min-h-11 rounded-full border border-line px-5 text-[13px] font-semibold text-muted transition-colors hover:text-text active:text-text"
+            >
+              Try again
+            </button>
+          </div>
+        )}
         {error && (
           <p role="alert" className="mt-2 text-[13px] leading-snug text-coral">
             {error}
@@ -602,6 +720,11 @@ export function DiscussionSection({
               and accounts that post them get ejected. You can report any comment and block
               any user.
             </p>
+            {termsError && (
+              <p role="alert" className="mt-2 text-[13px] leading-snug text-coral">
+                {termsError}
+              </p>
+            )}
             <CtaButton
               tone="teal"
               disabled={busy}

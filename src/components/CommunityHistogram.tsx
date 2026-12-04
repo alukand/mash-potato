@@ -1,25 +1,38 @@
 import { scoreColor } from '../lib/scoreColor'
+import { TASTE_MODES } from '../lib/rubricCatalog'
+import type { TasteMode } from '../lib/rubricCatalog'
 
 interface CommunityHistogramProps {
   /** 10 slots: bins[i] = how many rated (i + 1). */
   bins: number[]
   /** The community average (Mashed), 1–10, for the marker. */
   mashed: number | null
+  /** Whose ratings the bins hold: everyone, or one crowd. The header names it. */
+  crowd?: TasteMode | 'all'
 }
 
 // A Letterboxd-style rating distribution: one bar per score 1–10 along the
 // app's coral→gold→lime ramp, so consensus vs. spread reads at a glance —
 // the same "agreement as headline" idea the group Reveal is built on.
-export function CommunityHistogram({ bins, mashed }: CommunityHistogramProps) {
+export function CommunityHistogram({ bins, mashed, crowd = 'all' }: CommunityHistogramProps) {
   const total = bins.reduce((sum, n) => sum + n, 0)
-  if (total === 0) return null
+  if (total === 0) {
+    // One crowd can be empty while the other has rated: say so instead of
+    // leaving a gap under its chip. Everyone empty has nothing to draw.
+    if (crowd === 'all') return null
+    return (
+      <p className="mt-4 border-t border-line/60 pt-4 text-[13px] leading-snug text-muted">
+        No ratings from this crowd yet.
+      </p>
+    )
+  }
   const max = Math.max(...bins)
 
   return (
     <div className="mt-4 border-t border-line/60 pt-4">
       <div className="mb-1.5 flex items-center justify-between px-0.5">
         <p className="font-mono text-[10px] uppercase tracking-[0.16em] text-muted">
-          How everyone scored it
+          How {crowd === 'all' ? 'everyone' : TASTE_MODES[crowd].plural} scored it
         </p>
         <p className="font-mono text-[10px] text-muted">
           {total} {total === 1 ? 'rating' : 'ratings'}

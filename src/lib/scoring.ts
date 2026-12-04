@@ -159,18 +159,31 @@ export interface Outlier {
   deviation: number
 }
 
+/** Below this many raters there is no group to break away from. */
+const OUTLIER_MIN_RATERS = 3
+/** Below this range nobody is far enough out to name. */
+const OUTLIER_MIN_RANGE = 3
+
+/**
+ * The one member who broke away from the group on a category, or null when
+ * nobody did. Two raters are a split, not a breakaway; a tie for furthest
+ * names no one; and full agreement has nobody to name at all. So it takes
+ * three raters, a range of at least 3, and one member strictly further from
+ * the mean than every other.
+ */
 export function categoryOutlier(
   category: CategoryId,
   scorecards: MemberScorecard[],
 ): Outlier | null {
   const stat = categoryStat(category, scorecards)
-  if (!stat) return null
+  if (!stat || stat.raters < OUTLIER_MIN_RATERS || stat.range < OUTLIER_MIN_RANGE) return null
   let outlier: Outlier | null = null
+  let tied = false
   for (const s of scorecards) {
     const score = s.scores[category]
     if (typeof score !== 'number') continue
     const deviation = Math.abs(score - stat.mean)
-    if (outlier === null || deviation > outlier.deviation) {
+    if (outlier === null || deviation > outlier.deviation + 1e-9) {
       outlier = {
         memberId: s.memberId,
         category,
@@ -178,9 +191,12 @@ export function categoryOutlier(
         mean: stat.mean,
         deviation,
       }
+      tied = false
+    } else if (deviation > outlier.deviation - 1e-9) {
+      tied = true
     }
   }
-  return outlier
+  return tied ? null : outlier
 }
 
 /** Everything the Reveal headline needs, computed from a set of scorecards. */
@@ -192,7 +208,7 @@ export interface MashAnalysis {
   perMember: { memberId: string; weighted: number; locked: boolean }[]
   mostContested: CategoryStat | null
   mostUnited: CategoryStat | null
-  /** Outlier within the most contested category (the headline clash). */
+  /** Who broke away on the most contested category; null when nobody did. */
   outlier: Outlier | null
 }
 

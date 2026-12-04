@@ -43,6 +43,10 @@ export function StartRound({
   const [pickedGenres, setPickedGenres] = useState<number[] | null>(null)
 
   const { results, searching } = useTmdbSearch(titleName, typeFilter, !picked)
+  const query = titleName.trim()
+  // A search that ran and found nothing: the only time a typed title may
+  // start a round as it stands.
+  const noMatch = !picked && query.length >= 2 && !searching && results.length === 0
 
   // Fetch the picked title's genres so the invite sheet can resolve add-ons.
   useEffect(() => {
@@ -59,9 +63,13 @@ export function StartRound({
     }
   }, [picked])
 
+  // Return, or the gold button: only ever a picked title. The search box has
+  // focus, so Return with results on screen (or a search still running) used
+  // to start a round on the bare text: no poster, no title page, no genre
+  // rubric.
   async function handleCreate(e: FormEvent) {
     e.preventDefault()
-    if (busy) return
+    if (busy || !picked) return
     setBusy(true)
     setError(null)
     try {
@@ -69,35 +77,44 @@ export function StartRound({
       // from the title's TMDB genres; manual entries have none. Usually
       // already loaded; fall back to fetching here.
       let genreIds: number[] = pickedGenres ?? []
-      if (picked && pickedGenres === null) {
+      if (pickedGenres === null) {
         try {
           genreIds = (await fetchTitleDetail(picked.tmdbId, picked.mediaType))?.genreIds ?? []
         } catch {
           // non-fatal: the round just starts without genre categories
         }
       }
-      const manualMedia = typeFilter === 'both' ? manualType : typeFilter
       setInvitePayload({
-        title: picked
-          ? {
-              name: picked.name,
-              year: picked.year,
-              mediaType: picked.mediaType,
-              tmdbId: picked.tmdbId,
-              posterPath: picked.posterPath,
-            }
-          : {
-              name: titleName.trim(),
-              year: titleYear ? Number(titleYear) : null,
-              mediaType: manualMedia,
-              tmdbId: null,
-              posterPath: null,
-            },
-        genreIds: picked ? genreIds : [],
+        title: {
+          name: picked.name,
+          year: picked.year,
+          mediaType: picked.mediaType,
+          tmdbId: picked.tmdbId,
+          posterPath: picked.posterPath,
+        },
+        genreIds,
       })
     } finally {
       setBusy(false)
     }
+  }
+
+  // The one way a typed title starts a round: a search that found nothing,
+  // and a button that says what it does. A typed title has no poster, no
+  // title page and no genre rubric, so it is never what Return does.
+  function handleUseTyped() {
+    if (busy || !noMatch) return
+    setError(null)
+    setInvitePayload({
+      title: {
+        name: query,
+        year: titleYear ? Number(titleYear) : null,
+        mediaType: typeFilter === 'both' ? manualType : typeFilter,
+        tmdbId: null,
+        posterPath: null,
+      },
+      genreIds: [],
+    })
   }
 
   return (
@@ -212,15 +229,18 @@ export function StartRound({
                         {r.mediaType === 'movie' ? 'Film' : 'TV'}
                       </span>
                       <span className="tabular shrink-0 font-mono text-[11px] text-muted">
-                        {r.year ?? '—'}
+                        {r.year ?? ''}
                       </span>
                     </button>
                   </li>
                 ))}
               </ul>
             )}
-            {titleName.trim().length >= 2 && !searching && (
+            {noMatch && (
               <div className="mt-3 flex flex-col gap-3">
+                <p role="status" className="px-1 text-[12px] text-muted">
+                  No matches.
+                </p>
                 <input
                   type="number"
                   min={1870}
@@ -256,11 +276,15 @@ export function StartRound({
                     ))}
                   </div>
                 )}
-                {results.length === 0 && (
-                  <p className="px-1 text-[12px] text-muted">
-                    No matches. Starting will use "{titleName.trim()}" as typed.
-                  </p>
-                )}
+                <button
+                  type="button"
+                  onClick={handleUseTyped}
+                  disabled={busy}
+                  className="flex min-h-11 w-full items-center justify-center gap-1 rounded-full border border-line px-4 text-[13px] font-semibold text-muted transition-colors hover:text-text disabled:opacity-60"
+                >
+                  <span className="min-w-0 truncate">Use "{query}"</span>
+                  <span className="shrink-0">as typed</span>
+                </button>
               </div>
             )}
           </>
@@ -273,7 +297,7 @@ export function StartRound({
         )}
         <CtaButton
           type="submit"
-          disabled={busy || (!picked && titleName.trim().length === 0)}
+          disabled={busy || !picked}
           className="mt-4 w-full py-3.5 text-[14px]"
         >
           {busy ? 'One sec…' : 'Invite a group to score it blind'}

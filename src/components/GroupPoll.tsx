@@ -31,6 +31,8 @@ interface GroupPollProps {
   group: GroupInfo
   members: MemberInfo[]
   userId: string
+  /** Bumped by the app on resume or a push tap: load again. */
+  refreshTick?: number
 }
 
 // What's next? — the owner lines up 2-5 titles (from the group's watchlists

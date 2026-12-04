@@ -27,7 +27,7 @@ export function GenrePrompt({
       </p>
       <p className="mt-1.5 text-[13px] leading-snug text-muted">
         {where === 'solo'
-          ? `The standard ${g.label} card ${g.change}. Rate with it, or make your own ${g.label} rubric: it is used for every ${g.label} title you rate, alone and in your groups.`
+          ? `The standard ${g.label} rubric ${g.change}. Rate with it, or make your own ${g.label} rubric: it is used for every ${g.label} title you rate, alone and in your groups.`
           : `This round uses the standard ${g.label} rubric for you: it ${g.change}. Make your own and it counts from your next ${g.label} round, in all your groups.`}
       </p>
       <div className="mt-3 flex flex-wrap gap-2">

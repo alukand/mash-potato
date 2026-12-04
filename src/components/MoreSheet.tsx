@@ -90,7 +90,6 @@ export function MoreSheet({
 
   return (
     <Sheet label="More" onClose={onClose}>
-      <div className="mb-3 px-3"><h2 className="font-display text-[25px] font-semibold">Keep the conversation going.</h2><p className="mt-1 text-[13px] text-muted">Your people, your groups, your next movie night.</p></div>
       <Row
         icon={
           <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden>

@@ -1,6 +1,6 @@
 # Mash Potato — DESIGN.md
 
-last-verified: 2026-09-10
+last-verified: 2026-12-04
 register: product (mobile app UI; design serves the task)
 
 The audience scene: a friend group on their couches, phones in hand, scoring a
@@ -185,11 +185,24 @@ top highlight, deep ambient shadow). Poster tiles add `.mp-poster-grain`.
 - **Home** — current-night heading → compact collection counts → cross-group
   live rounds (inline RSVP, sealed cards still open the round) → latest
   reveals → quiet/explore tail. Group-agnostic; no group chip in the header.
+  The heading is true to YOUR state: "The next take is yours." only while a
+  round still needs your score, then "Everyone is locked in." or "Your scores
+  are in.". Live cards sort by what they ask of you (needs your score, ready
+  to reveal, sealed, passed) and the poster and title open the round in every
+  state. Latest reveals holds five, from the last 30 days; older nights are
+  the log's. The quiet card has two ways forward: Explore titles (gold) and
+  Start a round (or "Create or find a group" with no group). A refresh that
+  fails keeps what was on screen and says so in one line under the heading.
 - **Group** — the story order: switcher chips (GroupMark + name) → the round
   (SessionPanel) → the memory (GroupLog + avg/best strip) → the identity
   (mashed rubric + collapsed personal editor) → the admin corner (members +
   Manage: rename, remove w/ inline confirm, leave/delete w/ inline confirm).
-  No account actions here.
+  No account actions here. The header Settings is a focus view, not a longer
+  page: while it is open the round, the log and the shelves collapse (kept
+  mounted, so a live round keeps its sliders) and the cluster ends in "Done,
+  back to the round". Profile's Settings works the same way. A group with no
+  round yet, and no group at all, both offer the next step in place: the Rate
+  tab's empty card has Create a group and an inline "Find a group to join".
 - **Profile** — identity → Add friends / Personal rubrics shortcuts → personal
   rubric library → groups → playlists → friends → poster grids. Account, export,
   and sign-out stay in header Settings. Friends explains shared-group membership
@@ -210,6 +223,25 @@ top highlight, deep ambient shadow). Poster tiles add `.mp-poster-grain`.
 - **Scoring** — after a successful lock, the sealed confirmation receives
   focus and the own scorecard folds behind a review disclosure. Unlock remains
   available until the Reveal. No other member's score is read to drive motion.
+  One status section under the title card says where the round stands and
+  carries the Reveal: once every card the round is waiting on has locked, any
+  member who scored gets a one-tap "Reveal the scores" (no confirm: there is
+  nobody left to wait for). Going without someone stays the host's call and
+  is the only Reveal with a confirm ("Reveal without Val and Vic", two-step,
+  in place). Errors print beside the control that failed. One reassurance
+  line sits by the lock button; the take field carries only its counter.
+- **Revealed round** — hero and Mashed, the Reveal headline, the games, the
+  breakdown, then one gold "Start the next round" above the Share and Rate it
+  again pills. The same gold control sits under a late scorer's sealed card.
+- **Title page** — one gold action (Invite a group to rate it, or Rate it
+  solo with no group), then half-width pills in pairs (Rate it solo / Save,
+  Add to a playlist / Send to a chat). While rating, the card shows only the
+  editor. Discussion opens on the group that has a round on this title, else
+  on Everyone, which is the first chip.
+- **Chat thread** — owns the bottom of the screen: the tab bar is hidden and
+  the composer sits at the safe-area edge. Back is in the thread header.
+- **Back keeps your place** — a pushed view remembers where the page under it
+  was scrolled; Back returns there. A tab tap starts that tab at the top.
 - **Guided setup** — two visible steps: name and personal rubric, then the
   suggested starter group. Joining Test Group 1 confirms membership and explains
   rate → lock → Reveal before the first group opens. Magic-link entry and the
@@ -365,8 +397,11 @@ Fight argument.
 
 Persist by default (localStorage, `mp.*` keys): active tab (`mp.activeTab`),
 active group (`mp.activeGroupId`), Discover films/TV switch
-(`mp.discoverMedia`), Discover's Where to watch picks (`mp.discoverStreaming`). Ephemeral on purpose: unsaved rubric edits, open
-disclosures, in-flight flags.
+(`mp.discoverMedia`), Discover's Where to watch picks (`mp.discoverStreaming`),
+a blind scorecard in progress (`mp.scoreDraft.<sessionId>.<userId>`: sliders,
+one-liner and take, on this device only, cleared at the lock, pruned after 30
+days). Ephemeral on purpose: unsaved rubric edits, open disclosures, in-flight
+flags.
 
 ## Tried / rejected log
 
@@ -612,6 +647,37 @@ baseline function grant, which is exactly how an open endpoint shipped on
 2026-07-25.
 
 ## Changelog
+
+- 2026-12-04 (fresh eyes: bugs, noise, an easier Reveal): a whole-app pass
+  on behaviour and copy. No token, font, colour-role or layout-system
+  changes, and no new dependency.
+  The Reveal: any member who has locked can reveal once nobody is left to
+  wait for, in one tap; the confirm is kept only for the host going without
+  someone. The scorer's status section says who the round is waiting on.
+  Sliders, one-liner and take survive a reload, a tab switch and a background
+  refresh (device-only draft). Home's heading and card order follow what each
+  round asks of you. Group and Profile Settings are focus views with a way
+  out at the foot. Back returns to where you were scrolled. A chat thread
+  hides the tab bar. A new group lands on its own page with Add friends open.
+  Noise removed: the More sheet's marketing heading, Home's "follow people"
+  paragraph, the Reveal hero caption and footer note, the formula caption
+  under the weighted score, the take field's second reassurance, the group
+  page's duplicate name row and repeated mash explanations, "0 of 0 locked".
+  Errors moved next to the control that failed, and a failed background
+  refresh no longer replaces a loaded screen.
+  Considered/rejected: keeping every tab mounted under pushed views (stale
+  data, and every screen would need its own refresh); a "Message" button on
+  public profiles and unread-dot colours (product decisions, not polish); a
+  unique index for one blind round per group (hosted data risk, the client
+  re-checks instead); collapsing long episode lists; moving the genre card.
+  Requested vs delivered: asked for a comb through everything, less noise,
+  an easier Reveal and a facelift. Delivered across the round, the Reveal,
+  the group page, the title page, discussion, Home, the app shell and the
+  rubric editors; the facelift is composition and copy inside the locked
+  identity, not a new look.
+  Browser verify: headless walkthrough at 390x844 of a full round (draft
+  kept over a reload, lock, one-tap Reveal), Back from a title to a scrolled
+  Discover, a thread, group Settings and the More sheet; screenshots read.
 
 - 2026-10-04 (where to watch filter): Discover's filter panel gained "Where to
   watch", right under Type: a Stream / Rent or buy pill pair, a line saying

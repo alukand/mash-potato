@@ -69,18 +69,27 @@ export function GenreRubrics({ userId, mode }: { userId: string; mode: TasteMode
             onClick={() => void changeRule(value)}
             className={pill(rule === value)}
           >
-            {value === 'first' ? "TMDB's first genre" : 'Our genre order'}
+            {value === 'first' ? "The title's first genre" : 'Our genre order'}
           </button>
         ))}
       </div>
+      {/* Straight under the pills: below the sixteen genres it went unseen. */}
+      {error && (
+        <p role="alert" className="mt-2 text-[13px] leading-snug text-coral">
+          {error}
+        </p>
+      )}
       <p className="mt-2 text-[12px] leading-snug text-muted">
         {rule === 'order'
           ? `Our order: ${genreOrderText()}.`
-          : 'The first genre TMDB lists for a title picks its rubric.'}
+          : 'The first genre listed for a title picks its rubric.'}
       </p>
 
       <div className="mt-5 border-t border-line/50 pt-4">
-        {mode === 'casual' ? (
+        {mode === null ? (
+          // Taste mode not loaded yet: wait, rather than guess the Cinephile editor.
+          <p className="text-[13px] text-muted">Loading…</p>
+        ) : mode === 'casual' ? (
           <p className="text-[13px] leading-snug text-muted">
             Normies score each genre&apos;s standard card: a horror film adds Fear Factor, a
             documentary scores Editing in place of Writing. Switch to Cinephile to make your own.
@@ -109,17 +118,18 @@ export function GenreRubrics({ userId, mode }: { userId: string; mode: TasteMode
                           <span className="block text-[14px] font-medium transition-colors group-hover:text-teal">
                             {g.label}
                           </span>
-                          <span className="mt-0.5 block text-[12px] leading-snug text-muted">
-                            {own ? 'Your own rubric' : g.change ? `Standard: ${g.change}` : 'Standard: your usual rubric'}
+                          {/* Only what the row does not already say: what this genre's standard changes. */}
+                          {!own && g.change && (
+                            <span className="mt-0.5 block text-[12px] leading-snug text-muted">
+                              Standard: {g.change}
+                            </span>
+                          )}
+                        </span>
+                        {own && (
+                          <span className="shrink-0 rounded-full border border-gold/40 bg-gold/10 px-2.5 py-0.5 font-mono text-[9px] uppercase tracking-wide text-gold">
+                            Yours
                           </span>
-                        </span>
-                        <span
-                          className={`shrink-0 rounded-full border px-2.5 py-0.5 font-mono text-[9px] uppercase tracking-wide ${
-                            own ? 'border-gold/40 bg-gold/10 text-gold' : 'border-line text-muted'
-                          }`}
-                        >
-                          {own ? 'Yours' : 'Standard'}
-                        </span>
+                        )}
                       </button>
                     </li>
                   )
@@ -129,12 +139,6 @@ export function GenreRubrics({ userId, mode }: { userId: string; mode: TasteMode
           </>
         )}
       </div>
-
-      {error && (
-        <p role="alert" className="mt-3 text-[13px] leading-snug text-coral">
-          {error}
-        </p>
-      )}
 
       {editing && (
         <GenreRubricSheet

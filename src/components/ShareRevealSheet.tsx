@@ -39,10 +39,13 @@ export function ShareRevealSheet({ card, onClose }: ShareRevealSheetProps) {
       .catch(() => setMode('download'))
   }, [])
 
+  // Keyed on what the card says, not on the object: the panel hands over a
+  // fresh literal on every render, and each one used to redraw the image.
+  const { groupName, titleName, titleYear, mediaType, posterPath, mashed, spread, raters, headline } = card
   useEffect(() => {
     let cancelled = false
     let url: string | null = null
-    renderRevealCard(card)
+    renderRevealCard({ groupName, titleName, titleYear, mediaType, posterPath, mashed, spread, raters, headline })
       .then((blob) => {
         if (cancelled) return
         url = URL.createObjectURL(blob)
@@ -55,7 +58,7 @@ export function ShareRevealSheet({ card, onClose }: ShareRevealSheetProps) {
       cancelled = true
       if (url) URL.revokeObjectURL(url)
     }
-  }, [card])
+  }, [groupName, titleName, titleYear, mediaType, posterPath, mashed, spread, raters, headline])
 
   async function handleShare() {
     if (!preview || busy) return

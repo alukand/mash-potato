@@ -55,8 +55,9 @@ submit.
    ```
 
    The first five went up on 2026-10-03 (`20261001180000` through
-   `20261003130000`), so the list should now show exactly one local-only
-   migration: `20261003150000` (genre rubrics). If Live's migrations
+   `20261003130000`), so the list should now show exactly two local-only
+   migrations: `20261003150000` (genre rubrics) and `20261203120000` (any
+   member can reveal once everyone is in). If Live's migrations
    (`20260928...`) appear, you are on the wrong branch.
    `db push` can end with a "failed to cache migrations catalog" certificate
    error and exit 255 AFTER the migrations land: check with `migration list`

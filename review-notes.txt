@@ -28,8 +28,9 @@ each one.
     Every comment, message, take and fight argument is checked against a
     blocked-term list on the server before it is stored; a match is refused
     and never posts. To see it,
-    sign in, open any title, and post a take containing an obvious slur: the
-    post is rejected.
+    sign in, open any title, scroll to Discussion, tap "Movie Night" above
+    the thread, and post a take containing an obvious slur: the post is
+    rejected.
 
 (c) FLAGGING OBJECTIONABLE CONTENT
     Messages: More (bottom right) > Messages > open a conversation > tap any

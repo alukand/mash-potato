@@ -27,6 +27,8 @@ export function JoinRequests({
   userId: string
   /** Someone got in: the member list should refetch. */
   onApproved: () => void
+  /** Bumped by the app on resume or a push tap: load again. */
+  refreshTick?: number
 }) {
   const [requests, setRequests] = useState<JoinRequest[] | null>(null)
   const [busy, setBusy] = useState<string | null>(null)

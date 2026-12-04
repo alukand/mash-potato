@@ -7,9 +7,11 @@ let previousOverflow = ''
 
 /** The browser's modal layer handles focus trapping and background inertness.
  * Portalling also keeps sheets independent of animated screen ancestors. */
-export function Sheet({ label, onClose, children, className = '' }: {
+export function Sheet({ label, onClose, beforeClose, children, className = '' }: {
   label: string
   onClose: () => void
+  /** Asked before every dismissal (X, backdrop, Escape). False keeps the sheet open. */
+  beforeClose?: () => boolean
   children: ReactNode
   className?: string
 }) {
@@ -37,6 +39,9 @@ export function Sheet({ label, onClose, children, className = '' }: {
   }, [])
   function dismiss() {
     if (timer.current) return
+    // Asked before the closing flag and timer are set, so a declined close
+    // leaves the sheet fully usable.
+    if (beforeClose && !beforeClose()) return
     if (window.matchMedia('(prefers-reduced-motion: reduce)').matches) { closeRef.current(); return }
     setClosing(true)
     timer.current = setTimeout(() => closeRef.current(), 180)
@@ -49,6 +54,10 @@ export function Sheet({ label, onClose, children, className = '' }: {
     <dialog ref={ref} tabIndex={-1} aria-label={label} aria-modal="true"
       className={`mp-sheet mp-card ${closing ? 'mp-sheet-closing' : ''} ${className}`}
       onCancel={(e) => { e.preventDefault(); dismiss() }}
+      // After a declined close a browser may refuse to cancel a second
+      // Escape and close the dialog itself. Follow it, so the sheet is never
+      // left mounted but invisible. Sheets without beforeClose never get here.
+      onClose={(e) => { if (beforeClose && e.target === e.currentTarget && !timer.current) closeRef.current() }}
       onPointerDown={(e) => { backdropPress.current = e.target === e.currentTarget && outside(e.clientX, e.clientY) }}
       onClick={(e) => {
         if (e.target instanceof Element && e.target.closest('[data-sheet-close]')) { dismiss(); return }

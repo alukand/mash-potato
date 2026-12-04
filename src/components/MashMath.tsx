@@ -21,20 +21,22 @@ export function MashMath({ rubric, scorecards, userId, memberName, mashed }: Mas
   const [open, setOpen] = useState(false)
 
   const weights = weightsFromRubric(rubric)
-  const weightTotal = rubric.reduce((sum, e) => sum + e.weight, 0)
   const myCard = scorecards.find((s) => s.memberId === userId) ?? scorecards[0]
   const myLabel = myCard?.memberId === userId ? 'Your' : `${memberName(myCard?.memberId ?? '')}'s`
 
   if (!myCard || rubric.length === 0) return null
 
-  const rows = rubric
-    .filter((e) => typeof myCard.scores[e.key] === 'number')
-    .map((e) => ({
-      key: e.key,
-      label: e.label,
-      score: myCard.scores[e.key],
-      pct: weightTotal > 0 ? (e.weight / weightTotal) * 100 : 0,
-    }))
+  // Shares of THIS card: a category it does not carry is out of the total,
+  // the way memberWeightedScore leaves it out, so the rows add up to the
+  // weighted score printed under them.
+  const carried = rubric.filter((e) => typeof myCard.scores[e.key] === 'number')
+  const weightTotal = carried.reduce((sum, e) => sum + e.weight, 0)
+  const rows = carried.map((e) => ({
+    key: e.key,
+    label: e.label,
+    score: myCard.scores[e.key],
+    pct: weightTotal > 0 ? (e.weight / weightTotal) * 100 : 0,
+  }))
   const myWeighted = memberWeightedScore(myCard.scores, weights)
 
   // Staggered entrances: each step waits for the previous one.

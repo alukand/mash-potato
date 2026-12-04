@@ -184,7 +184,8 @@ export function VisibilityChip({ isPublic, onToggle, disabled, ariaLabel }: Visi
       onClick={onToggle}
       aria-pressed={isPublic}
       aria-label={ariaLabel}
-      className={className}
+      // hit area only: the chip keeps its size, the reach grows to 40px
+      className={`${className} relative before:absolute before:inset-x-0 before:-inset-y-2 before:content-['']`}
     >
       {content}
     </button>
@@ -458,7 +459,7 @@ export function MessagesButton({
       onClick={onClick}
       aria-label={unread > 0 ? `Messages, ${unread} unread` : 'Messages'}
       data-tour="messages"
-      className="relative grid h-8 w-8 shrink-0 place-items-center rounded-full border border-line text-muted transition-colors hover:border-teal/50 hover:text-text active:bg-surface-2"
+      className="relative grid h-8 w-8 shrink-0 place-items-center rounded-full border border-line text-muted transition-colors before:absolute before:-inset-x-1 before:-inset-y-1.5 before:content-[''] hover:border-teal/50 hover:text-text active:bg-surface-2"
     >
       <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" aria-hidden>
         <rect x="3" y="5" width="18" height="14" rx="2.5" />
@@ -505,7 +506,7 @@ export function SettingsButton({
       aria-expanded={open}
       aria-label={open ? `Close ${label.toLowerCase()}` : label}
       data-tour="settings"
-      className={`flex shrink-0 items-center gap-1.5 rounded-full border px-3 py-1.5 font-mono text-[10px] font-bold uppercase tracking-[0.14em] transition-colors ${
+      className={`relative flex h-8 shrink-0 items-center gap-1.5 rounded-full border px-3 font-mono text-[10px] font-bold uppercase tracking-[0.14em] transition-colors before:absolute before:-inset-x-1 before:-inset-y-1.5 before:content-[''] ${
         open
           ? 'border-teal/40 bg-teal/10 text-teal'
           : 'border-line bg-surface-2 text-muted hover:border-teal/50 hover:text-text'

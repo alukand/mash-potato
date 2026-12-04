@@ -38,7 +38,7 @@ locked score — it also grows the session's rubric snapshot append-only).
 Any schema change touching this needs both test suites updated and passing:
 
 - `npx supabase test db` — pgTAP, `supabase/tests/blind_read_test.sql`
-  (304 assertions across 14 files as of 2026-08-07)
+  (633 assertions across 23 files as of 2026-12-04)
 - `powershell -File scripts\verify-rls.ps1` — portable-Postgres twin
   (see `scripts/verify-rls/README.md`)
 - `powershell -File scripts\check-grants.ps1` — the GRANTS LAW text lint
@@ -375,6 +375,43 @@ surfaces: search, the filtered grid, and every shelf. `src/lib/streaming.ts`
   and a line under Filters always says what is on ("Only titles you can
   stream on Netflix or HBO Max."). It works signed out: it reads no one's data.
 
+## THE FRESH-EYES PASS (2026-12-04)
+
+Behaviour the 2026-12-04 pass added. Each is a rule, not a nicety.
+
+- **A scorecard in progress is never lost.** RoundScorer seeds its sliders
+  ONCE per round (the component is keyed by session id); a realtime ping, the
+  5s lock poll or a background reload must never write over what is being
+  typed. `src/lib/scoreDraft.ts` keeps a device-only draft in localStorage
+  (`mp.scoreDraft.<sessionId>.<userId>`), written on the user's own edits,
+  cleared at the lock, pruned at launch after 30 days. It never leaves the
+  phone, so the round is exactly as blind as before. SessionPanel's late card
+  seeds from the same draft.
+- **A background reload never replaces a loaded screen.** Home, SessionPanel,
+  the title page and the discussion show the full-screen error only while
+  nothing has loaded; after that a failed refresh keeps the content and says
+  so in a line. Loads carry a sequence guard so a slow old response cannot
+  land over a newer one. Errors print beside the control that failed.
+- **Resume means reload.** Realtime does not replay what it missed while the
+  phone slept. App bumps `refreshTick` when the page becomes visible again
+  (15s throttle) and on a push tap, and refetches the group list; Home,
+  GroupScreen, SessionPanel and the members list reload on it. `refreshGroups`
+  keeps the same array when nothing changed, because every screen keys its
+  loads on `groups`.
+- **Members travel with their group.** App holds `{ groupId, list }` and hands
+  out a stable empty list while it belongs to another group, so a switch
+  never counts the last group's locks under the new group's name.
+  RoundScorer's `rosterReady` refuses to call a round "all in" on an empty
+  roster.
+- **Back keeps your place.** `openTitle`/`pushView` record `window.scrollY`
+  per stack depth; `popView` restores it, holding the offset until the
+  remounted page is tall and steady (2.5s cap) and letting go on any touch.
+  `selectTab` scrolls to the top. A thread on top hides BottomNav and drops
+  the wrapper's `pb-32`.
+- **Settings is a view.** GroupScreen and ProfileScreen collapse the rest of
+  the page while Settings is open (`invisible h-0 overflow-hidden`, never
+  unmounted and never `display: none`, which would replay every entrance).
+
 ## Commands
 
 - `npm run dev` — Vite on port 5180 (fixed; 5173/5174 belong to another project)
@@ -526,6 +563,20 @@ surfaces: search, the filtered grid, and every shelf. `src/lib/streaming.ts`
   least(2, eligible) locks where eligible = in + scored + unanswered-window-
   open, so a round everyone else passed on still reveals. The `interval
   '24 hours'` in the RPC must stay in sync with RSVP_WINDOW_MS.
+  WHO may reveal (`20261203120000_reveal_when_all_in.sql`): the owner or the
+  round's starter with that quorum (going without someone is their call), and
+  ANY member holding a locked card once nobody is left to wait for (every
+  member who is in or still inside the invite window has locked). The
+  starter is the host only while still a member, and a NULL `created_by`
+  (the starter deleted their account) is never the host: the `coalesce`
+  around `v_host` is load-bearing, because an unknown there skips the whole
+  check and lets anyone force a reveal (caught in review, tests 12 to 14). A
+  non-member, an unlocked draft and a former member's leftover card never
+  reveal (`supabase/tests/reveal_by_member_test.sql`, twin
+  `99l-reveal-by-member-test.sql`). RoundScorer mirrors it: one-tap "Reveal
+  the scores" when all in, a two-step "Reveal without {names}" for the host,
+  who gets both with or without a locked card of their own. A refused Reveal
+  re-reads locks, RSVPs and (via `onRosterStale`) the member list.
 - Discussion (`title_comments` + reactions/reports/blocks/banned_terms,
   migration 20260714120000): group threads are SEALED per member while
   their card is open (THE ONE RULE extends to words — `comments_open_for_me`
@@ -860,8 +911,10 @@ surfaces: search, the filtered grid, and every shelf. `src/lib/streaming.ts`
   The anon probe then passed: all 32 new functions answered 401,
   `browse_open_groups` 200 and a made-up name 404. The hosted `tmdb-search`
   serves `seasonList` and the `season` op. NOT hosted yet:
-  `20261003150000` (genre rubrics), and the `tmdb-search` with the Where to
-  watch filter (its `services` op).
+  `20261003150000` (genre rubrics), `20261203120000` (reveal when everyone
+  is in; until it lands a member's one-tap Reveal is refused and the scorer
+  says so), and the `tmdb-search` with the Where to watch filter (its
+  `services` op).
 - Mash Potato Live (live shows, watch parties, giveaways) is parked, dormant,
   on branch `live-shows`. It is NOT in `master` or `release-1.1` in any form:
   no code, migrations, Edge Function, packages or docs. Its three migrations

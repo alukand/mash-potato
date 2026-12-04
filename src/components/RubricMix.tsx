@@ -8,7 +8,7 @@ export function RubricMix({ rows, compact = false }: { rows: GroupRubricRow[]; c
   const strongest = [...enabled].sort((a, b) => b.weight - a.weight)[0]
   const tied = enabled.filter((r) => r.weight === strongest?.weight)
   return <div className={compact ? 'my-3' : 'mb-5 rounded-2xl bg-surface-2/65 p-4'}>
-    {!compact && <div className="mb-3 flex items-center justify-between gap-3"><span className="text-[13px] font-semibold">Your taste, in the mix</span><span className="font-mono text-[10px] text-muted">{enabled.length} categories</span></div>}
+    {!compact && <div className="mb-3 flex items-center justify-between gap-3"><span className="text-[13px] font-semibold">Your taste, in the mix</span><span className="font-mono text-[10px] text-muted">{enabled.length} {enabled.length === 1 ? 'category' : 'categories'}</span></div>}
     <div aria-hidden className="relative flex h-3 gap-0.5 overflow-hidden rounded-full bg-line/50">
       {enabled.map((row, i) => <span key={row.key} className="mp-mix-segment" style={{ flex: row.weight, '--mix-opacity': .35 + ((i * 3) % 7) * .1 } as CSSProperties} />)}
     </div>

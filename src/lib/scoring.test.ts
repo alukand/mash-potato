@@ -112,6 +112,40 @@ describe('category analysis', () => {
     expect(o?.deviation).toBeCloseTo(2.75)
   })
 
+  it('names no outlier when only two members rated the category', () => {
+    // One against one is a split, not someone breaking away from a group.
+    const cards = [card('a', { story: 2 }), card('b', { story: 9 })]
+    expect(categoryOutlier('story', cards)).toBeNull()
+    // A third card that skipped the category does not make it a group.
+    expect(categoryOutlier('story', [...cards, card('c', { acting: 5 })])).toBeNull()
+  })
+
+  it('names no outlier when the furthest members are tied', () => {
+    // mean 5: a and c are both 3 away.
+    const cards = [card('a', { story: 2 }), card('b', { story: 5 }), card('c', { story: 8 })]
+    expect(categoryOutlier('story', cards)).toBeNull()
+    // Two members on the same far score are a camp, not an outlier.
+    const camp = [card('a', { story: 2 }), card('b', { story: 2 }), card('c', { story: 9 }), card('d', { story: 9 })]
+    expect(categoryOutlier('story', camp)).toBeNull()
+  })
+
+  it('names no outlier when everyone agrees, or nearly does', () => {
+    const same = [card('a', { story: 7 }), card('b', { story: 7 }), card('c', { story: 7 })]
+    expect(categoryOutlier('story', same)).toBeNull()
+    // One member is furthest, but a range of 2 is not breaking away.
+    const close = [card('a', { story: 7 }), card('b', { story: 7 }), card('c', { story: 9 })]
+    expect(categoryOutlier('story', close)).toBeNull()
+  })
+
+  it('names a real outlier: three raters, a range of 3, one clearly furthest', () => {
+    const cards = [card('a', { story: 8 }), card('b', { story: 7 }), card('c', { story: 4 })]
+    const o = categoryOutlier('story', cards)
+    expect(o?.memberId).toBe('c')
+    expect(o?.score).toBe(4)
+    expect(o?.mean).toBeCloseTo(19 / 3)
+    expect(o?.deviation).toBeCloseTo(7 / 3)
+  })
+
   it('returns null for an empty set', () => {
     expect(categoryStat('story', [])).toBeNull()
     expect(categoryOutlier('story', [])).toBeNull()
@@ -173,6 +207,16 @@ describe('analyze', () => {
     expect(a.mostContested?.category).toBe('pacing')
     expect(a.mostUnited?.category).toBe('cinematography')
     expect(a.outlier?.memberId).toBe('devin')
+  })
+
+  it('reports no outlier for a two-person round', () => {
+    const cards = [
+      card('a', { story: 9, acting: 6 }),
+      card('b', { story: 3, acting: 6 }),
+    ]
+    const a = analyze(['story', 'acting'], cards, { story: 1, acting: 1 })
+    expect(a.mostContested?.category).toBe('story')
+    expect(a.outlier).toBeNull()
   })
 })
 

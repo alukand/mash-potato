@@ -130,6 +130,10 @@ describe('corners and verdicts', () => {
     const f = closed({ outcome: 'forfeit', winnerId: GINA })
     expect(fightVerdict(f, nameFor('judge'))).toBe("Hal didn't make a case. Gina takes it by forfeit.")
     expect(fightVerdict(f, nameFor(HAL))).toBe("You didn't make a case, so Gina takes it by forfeit.")
+    // the winner reads it in the second person too, never "You takes it"
+    expect(fightVerdict(f, nameFor(GINA))).toBe("Hal didn't make a case, so you take it by forfeit.")
+    expect(fightVerdict(closed({ outcome: 'forfeit', winnerId: HAL }), nameFor(HAL)))
+      .toBe("Gina didn't make a case, so you take it by forfeit.")
     expect(fightVerdict(closed({ outcome: 'no_show' }), nameFor('judge'))).toBe('Neither side made a case.')
   })
 })

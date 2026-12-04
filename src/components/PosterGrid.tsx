@@ -16,14 +16,12 @@ export interface PosterGridItem {
 interface PosterGridProps {
   items: PosterGridItem[]
   onOpenTitle: OpenTitle
-  /** Optional corner label on each tile (e.g. "Solo"). */
-  badge?: string
   /** When set, tiles grow a remove control (manage mode). */
   onRemove?: (titleId: string) => void
 }
 
 // The 3-column poster grid shared by profile sections and playlists.
-export function PosterGrid({ items, onOpenTitle, badge, onRemove }: PosterGridProps) {
+export function PosterGrid({ items, onOpenTitle, onRemove }: PosterGridProps) {
   return (
     <div className="grid grid-cols-3 gap-3">
       {items.map((it) => (
@@ -49,11 +47,6 @@ export function PosterGrid({ items, onOpenTitle, badge, onRemove }: PosterGridPr
             className="mp-poster-button w-full text-left disabled:opacity-70"
           >
             <div className="mp-poster-art relative aspect-[2/3] w-full overflow-hidden rounded-xl border border-line/60 bg-surface-2">
-              {badge && (
-                <span className="absolute left-1.5 top-1.5 z-10 rounded-full bg-bg/70 px-1.5 py-0.5 font-mono text-[8px] font-bold uppercase tracking-wide text-teal backdrop-blur-sm">
-                  {badge}
-                </span>
-              )}
               {it.posterPath ? (
                 <img
                   src={posterUrl(it.posterPath, 'w342')}

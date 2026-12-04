@@ -8,7 +8,7 @@ import { CtaButton, fieldClass } from './ui'
 import { RubricMix } from './RubricMix'
 import { LoadingCards, SuccessMark } from './Moments'
 
-export function GuidedSetup({ userId, progress, onDone }: { userId: string; progress: OnboardingProgress; onDone: (groupId?: string) => Promise<void> }) {
+export function GuidedSetup({ userId, progress, onDone, onCancel }: { userId: string; progress: OnboardingProgress; onDone: (groupId?: string) => Promise<void>; /** Replays from Profile only: leave setup without saving anything. */ onCancel?: () => void }) {
   const [step, setStep] = useState<1 | 2>(progress.rubricId ? 2 : 1)
   const [displayName, setDisplayName] = useState(progress.displayName === 'Member' ? '' : progress.displayName)
   const [rows, setRows] = useState(progress.rows ?? defaultRubricRows())
@@ -44,14 +44,23 @@ export function GuidedSetup({ userId, progress, onDone }: { userId: string; prog
     catch (err) { setError(err instanceof Error ? err.message : 'Could not save your rubric. Try again.') }
     finally { inFlight.current = false; setBusy(false) }
   }
-  async function finish(groupId?: string) {
+  // Both step-2 buttons finish the same way on the server. `land` only says
+  // whether the app then opens that group's Rate tab or stays on Home.
+  async function finish(groupId?: string, land = true) {
     if (inFlight.current) return
     inFlight.current = true; setBusy(true); setError(null)
-    try { await completeOnboarding(groupId); await onDone(groupId) }
+    try {
+      // Finishing from step 1 skips the editor. The name is stored only with
+      // a rubric, so the default weights are saved under it first.
+      if (step === 1) await saveOnboardingRubric(displayName, defaultRubricRows())
+      await completeOnboarding(groupId); await onDone(land ? groupId : undefined)
+    }
     catch (err) { setError(err instanceof Error ? err.message : 'Could not finish setup. Try again.'); throw err }
     finally { inFlight.current = false; setBusy(false) }
   }
   return <main className="mx-auto min-h-dvh w-full max-w-[480px] px-5 pb-10 pt-safe">
+    {/* A replay needs a way out that saves nothing. First run has none. */}
+    {onCancel && <button type="button" disabled={busy} onClick={onCancel} className="mb-2 min-h-11 text-[13px] text-muted hover:text-text disabled:opacity-50">Back to my profile</button>}
     <header className="mb-7 flex items-center gap-3"><Logo className="h-12 w-12" /><span className="font-display text-[23px] font-semibold">Make it your movie night</span></header>
     <ol aria-label="Getting started" className="mb-7 grid grid-cols-2 gap-3 text-[13px] font-semibold">
       {(['Your rubric', 'Your group'] as const).map((label, i) => <li key={label} aria-current={step === i + 1 ? 'step' : undefined} className={step > i + 1 ? 'text-teal' : step === i + 1 ? 'text-gold' : 'text-muted'}>
@@ -82,6 +91,6 @@ export function GuidedSetup({ userId, progress, onDone }: { userId: string; prog
         <p className="mt-4 text-center text-[12px] leading-relaxed text-muted">Chat and watchlists are ready, too. You can leave the group in its Settings at any time.</p>
       </div> : <button type="button" onClick={() => setJoinRetry((n) => n + 1)} className="mt-4 min-h-11 w-full text-[14px] font-semibold text-teal">Try joining again</button>}
     </section>}
-    <button type="button" disabled={busy || joining} onClick={() => void finish(suggestion?.id).catch(() => {})} className="mt-3 min-h-11 w-full text-[13px] text-muted hover:text-text">{step === 1 ? 'Use default weights and join the starter group' : 'Explore the app first'}</button>
+    <button type="button" disabled={busy || joining || (step === 1 && !displayName.trim())} onClick={() => void finish(suggestion?.id, false).catch(() => {})} className="mt-3 min-h-11 w-full text-[13px] text-muted hover:text-text disabled:opacity-50">{step === 1 ? 'Use default weights and join the starter group' : 'Explore the app first'}</button>
   </main>
 }

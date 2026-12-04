@@ -152,7 +152,13 @@ const HOME: AppLocation = { tab: 'home', stack: [] }
  * should drop you somewhere useful, never on an error screen.
  */
 export function pathToState(pathname: string): AppLocation {
-  const parts = pathname.split('/').filter((s) => s.length > 0).map(decodeURIComponent)
+  let parts: string[]
+  try {
+    parts = pathname.split('/').filter((s) => s.length > 0).map(decodeURIComponent)
+  } catch {
+    // a malformed escape (`/title/%E0%A4%A`) is a broken link, not a crash
+    return HOME
+  }
 
   if (parts.length === 0) return HOME
 

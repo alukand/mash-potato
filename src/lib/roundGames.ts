@@ -222,9 +222,11 @@ export function fightVerdict(fight: RoundFight, nameFor: (memberId: string) => s
       const winner = fight.winnerId === fight.high.memberId ? fight.high : fight.low
       const absent = winner === fight.high ? fight.low : fight.high
       const missing = nameFor(absent.memberId)
-      return missing === 'You'
-        ? `You didn't make a case, so ${nameFor(winner.memberId)} takes it by forfeit.`
-        : `${missing} didn't make a case. ${nameFor(winner.memberId)} takes it by forfeit.`
+      const won = nameFor(winner.memberId)
+      if (missing === 'You') return `You didn't make a case, so ${won} takes it by forfeit.`
+      // "You takes it" is what the third-person sentence did to the winner.
+      if (won === 'You') return `${missing} didn't make a case, so you take it by forfeit.`
+      return `${missing} didn't make a case. ${won} takes it by forfeit.`
     }
     case 'no_show':
       return 'Neither side made a case.'
@@ -233,7 +235,11 @@ export function fightVerdict(fight: RoundFight, nameFor: (memberId: string) => s
   }
 }
 
-/** A short, shared countdown: "14h", "25m", or "closed". */
+/**
+ * A short, shared countdown: "14h", "25m", or "closed". "closed" is a word,
+ * not a duration: it never follows "in", so callers that write "closes in
+ * {label}" branch on it first.
+ */
 export function untilLabel(iso: string, now: number = Date.now()): string {
   const remaining = new Date(iso).getTime() - now
   if (!Number.isFinite(remaining) || remaining <= 0) return 'closed'
