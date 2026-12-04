@@ -417,8 +417,10 @@ Behaviour the 2026-12-04 pass added. Each is a rule, not a nicety.
   first render after Back is the same page, and Discover unmounts on every
   round trip, so DiscoverScreen keeps a module-level memo per account
   (`memoFor`): the query, the filter picks, the last finished search, the last
-  filtered grid, every loaded shelf and the "Because you rated" seeds, fresh
-  for 30 minutes, in memory only. `useTmdbSearch` takes those results as its
+  filtered grid, every loaded shelf, the "Because you rated" seeds and
+  whether the filter panel was open, in memory only. It is read once at
+  mount (`useMemo`), stamped `leftAt` on unmount, and a visit more than 30
+  minutes after that starts from an empty memo. `useTmdbSearch` takes those results as its
   `seed` and fetches nothing. Never add scroll code to DiscoverScreen itself.
 - **No answer is not "no matches".** `useTmdbSearch` returns `failed`,
   `retry` and `settled`; one side failing still shows the other, and nothing
@@ -435,8 +437,10 @@ Behaviour the 2026-12-04 pass added. Each is a rule, not a nicety.
   (`cap` in `useTmdbSearch`). Any change to a deployed function's response
   must keep the old request's answer as it was. The `discover` op applies
   the person filter to films only (TMDB's TV discover ignores it), and a
-  title's Stream list is flatrate + free + ads, the same three kinds the
-  Stream filter matches.
+  title's Stream list is flatrate + free, then ads (the same three kinds the
+  Stream filter matches), one entry per service name: TMDB files some
+  services under both "free" and "ads", and the app keys logos by name. The
+  client dedupes too (`fetchWatchProviders`).
 - **A thread pages by `(created_at, id)`.** `fetchThread` takes
   `before: { createdAt, id }`, the same pair the query orders by, as a quoted
   PostgREST `or()` filter; a timestamp-only cursor skipped or repeated
@@ -444,6 +448,28 @@ Behaviour the 2026-12-04 pass added. Each is a rule, not a nicety.
   end ONCE on open; after that it follows a new newest message only when the
   reader is within 120px of the end, and loading earlier messages keeps the
   message that was on top where it was.
+- **A section loads and fails on its own.** ProfileScreen holds a load state
+  per section and retries only what failed (`LoadFailed`); counts stay hidden
+  until loaded. `verifyCurrentPassword` (api.ts) says "Current password is
+  incorrect" only for `invalid_credentials`; any other failure is "Could not
+  check your password. Try again." FollowSettings has no heading or top
+  margin of its own: it is the first block under Profile's "Privacy".
+  PublicProfileScreen takes `viewerId`: null (signed out) or your own id
+  means no Follow block and no follow request.
+- **A poll belongs to its group and to this week.** GroupScreen keys
+  `GroupPoll` by group id. `fetchGroupPoll` returns the latest vote whatever
+  its age; the component treats one closed more than `CLOSED_VOTE_DAYS` (7)
+  ago as no vote. Closing always stores a winner (a tie goes to the first
+  option), so the UI crowns one only when a single option holds the most
+  votes and at least one vote was cast; otherwise "No clear pick". GroupPoll
+  and JoinRequests reload on `refreshTick`, not on mount.
+- **Names people type get `initialOf`** (`src/lib/palette.ts`): the first
+  code point, because `charAt(0)` of an emoji is half a surrogate pair. Used
+  by `Avatar`, `GroupMark` and the custom-chat marks.
+- **The local edge runtime does not reliably hot reload on this machine.**
+  After editing a function, `docker restart supabase_edge_runtime_mash-potato`
+  then `docker restart supabase_kong_mash-potato` before trusting a local
+  check; an unchanged answer usually means the old worker is still serving.
 - **One tap, one send.** ShareToChatSheet sends once per open sheet (every
   row disables while a send is in flight and after it lands), names chats
   with people you share no group with from `public_profile`, and confirms

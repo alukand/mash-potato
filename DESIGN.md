@@ -253,6 +253,15 @@ top highlight, deep ambient shadow). Poster tiles add `.mp-poster-grain`.
   responding.", "Could not reach the catalogue.") with a Try again button.
   "No matches", "No chats yet" and "Nothing in here yet" are only ever said
   about an answer that arrived.
+- **Profile** — every section (groups, playlists, friends, shelves, blocked
+  people, genre rubrics) loads on its own and, when its load fails, says
+  "Could not load." with Try again in its own place; one failed request never
+  blanks the page or reads as "you have nothing". Counts stay hidden until
+  they are known.
+- **Group vote** — the owner acts on a closed pick from a card; a member
+  reads it as one line. A tie, or a vote nobody cast, is "No clear pick", and
+  the owner gets the start control back. A closed vote leaves the page after
+  a week.
 - **Playlist** — your own list's public switch is a labelled switch row. An
   empty list of yours offers "Find something to add" (to Discover). A failed
   rename, copy, remove or delete prints beside that control.
@@ -665,6 +674,44 @@ baseline function grant, which is exactly how an open endpoint shipped on
 2026-07-25.
 
 ## Changelog
+
+- 2026-12-04 (fresh eyes, parts 2 and 3: the rest of the app): the same pass
+  carried through Discover, messages, playlists and the sheets, Profile, the
+  group tools and the small screens. No token, font, colour-role or
+  layout-system changes, and no new dependency.
+  Discover comes back from a title as you left it (search, filters, open
+  filter panel, results, loaded rows), signed in or out, and starts clean 30
+  minutes after you leave it. A search shows a full page of results. A thread
+  opens at its newest message and stops fighting the reader's scroll; its
+  header stays up; reply quotes lost their side stripe. Profile's sections
+  load and fail one at a time; Settings reads Account, Privacy, Your data,
+  Help, Danger zone, with Follows directly under Privacy; the export button
+  says what it does ("Copy my data as JSON"). A playlist's public switch is a
+  labelled switch row and an empty list of yours points at Discover. The
+  share sheet names every chat and confirms "Sent to {name}". The invite
+  sheet links to a group's live round instead of a dead end. A poll with a
+  tie or no votes says "No clear pick" instead of crowning the first option,
+  a member reads a closed pick as one line, and a closed vote lapses after a
+  week. The genre rule reads "The title's main genre" / "Our fixed order",
+  and a member gets a sentence, not a switched-off control. One rule now
+  holds everywhere: a load that got no answer says so, in coral, beside
+  itself, with Try again; empty-state copy is only for an answer that came.
+  Touch targets on the controls this pass changed are 44px.
+  Considered/rejected: showing members "Could not load the vote" (a member
+  with no vote sees nothing by design, and resume reloads it); deduping
+  initials everywhere a title's first letter stands in for a poster (titles
+  are catalogue data; names people type got `initialOf`); remembering
+  Discover's search forever (a search from this morning is not where the tab
+  should open tonight); keeping the reply quote's side stripe as a chat
+  idiom (the ban is absolute: a tinted box with a hairline border reads as a
+  quote without it).
+  Requested vs delivered: same request as the entry below. Delivered for
+  every remaining screen; nothing was restyled outside the locked identity.
+  Browser verify: headless at 390x844: Discover search and shelves through a
+  title and Back (signed in and out), a 95-message thread paged across
+  timestamp ties with every message shown once, a send, Profile and its
+  Settings, group Settings, the terms gate and the auth form; no console
+  errors; screenshots read.
 
 - 2026-12-04 (fresh eyes: bugs, noise, an easier Reveal): a whole-app pass
   on behaviour and copy. No token, font, colour-role or layout-system
