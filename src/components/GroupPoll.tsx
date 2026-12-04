@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import {
   closeGroupPoll,
   createGroupPoll,
@@ -35,12 +35,25 @@ interface GroupPollProps {
   refreshTick?: number
 }
 
+/** A closed vote stays on the group page this long, then reads as no vote. */
+const CLOSED_VOTE_DAYS = 7
+
+function closedLongAgo(closedAt: string | null): boolean {
+  if (!closedAt) return false
+  return Date.now() - new Date(closedAt).getTime() > CLOSED_VOTE_DAYS * 86_400_000
+}
+
 // What's next? — the owner lines up 2-5 titles (from the group's watchlists
 // or search), everyone votes with a live tally, the owner closes it, and the
 // winner rolls straight into starting the round.
-export function GroupPoll({ group, members, userId }: GroupPollProps) {
+export function GroupPoll({ group, members, userId, refreshTick }: GroupPollProps) {
   const isOwner = group.role === 'owner'
-  const [poll, setPoll] = useState<GroupPollInfo | null | undefined>(undefined)
+  const [latest, setLatest] = useState<GroupPollInfo | null | undefined>(undefined)
+  // The fetch returns the latest vote whatever its age, and a pick from last
+  // month is not news: a week after it closed it reads as no vote at all.
+  const poll = latest?.status === 'closed' && closedLongAgo(latest.closedAt) ? null : latest
+  /** The last load got no answer, so "no vote" is only a guess. */
+  const [loadFailed, setLoadFailed] = useState(false)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
   /** Closing a vote is final for the whole group, so it asks first. */
@@ -51,16 +64,21 @@ export function GroupPoll({ group, members, userId }: GroupPollProps) {
   const [candidates, setCandidates] = useState<Candidate[]>([])
   const [watchlistPicks, setWatchlistPicks] = useState<Candidate[]>([])
   const [query, setQuery] = useState('')
-  const { results, searching } = useTmdbSearch(query, 'both')
+  const { results, searching, failed, retry } = useTmdbSearch(query, 'both')
 
   // ---- winner -> round handoff ----
   const [invite, setInvite] = useState<{ title: NewTitle; genreIds: number[] } | null>(null)
 
   const load = useCallback(async () => {
     try {
-      setPoll(await fetchGroupPoll(group.id, userId))
+      setLatest(await fetchGroupPoll(group.id, userId))
+      setLoadFailed(false)
     } catch {
-      setPoll(null)
+      // A failed reload is not "no vote": keep this group's poll on screen.
+      // With nothing to keep it settles on null, where a member sees nothing
+      // and the owner keeps the start control beside a retry.
+      setLatest((prev) => (prev && prev.groupId === group.id ? prev : null))
+      setLoadFailed(true)
     }
   }, [group.id, userId])
 
@@ -69,6 +87,16 @@ export function GroupPoll({ group, members, userId }: GroupPollProps) {
     const unsubscribe = onPollChange(group.id, () => void load())
     return unsubscribe
   }, [load, group.id])
+
+  // Back from the background, or a push was tapped: realtime does not replay
+  // what it missed. Not on mount, where the effect above already loads. The
+  // poll on screen stays put until the answer lands.
+  const seenTick = useRef(refreshTick)
+  useEffect(() => {
+    if (seenTick.current === refreshTick) return
+    seenTick.current = refreshTick
+    void load()
+  }, [refreshTick, load])
 
   // The group's watchlists feed the builder as one-tap candidates.
   useEffect(() => {
@@ -209,8 +237,15 @@ export function GroupPoll({ group, members, userId }: GroupPollProps) {
   }
 
   if (poll === undefined) return null
-  const winner = poll?.options.find((o) => o.id === poll.winnerOptionId) ?? null
   const totalVotes = poll?.options.reduce((n, o) => n + o.voterIds.length, 0) ?? 0
+  // Closing always crowns an option (a tie goes to the first one listed), so
+  // a vote nobody cast or a dead heat would read as a real pick. It is not.
+  const tallies = (poll?.options ?? []).map((o) => o.voterIds.length).sort((a, b) => b - a)
+  const winner =
+    totalVotes > 0 && tallies[0] !== tallies[1]
+      ? (poll?.options.find((o) => o.id === poll.winnerOptionId) ?? null)
+      : null
+  const noClearPick = poll?.status === 'closed' && winner === null
   // Nothing to show a member without a vote in flight.
   if (!poll && !isOwner) return null
 
@@ -262,7 +297,7 @@ export function GroupPoll({ group, members, userId }: GroupPollProps) {
                   <span className="font-mono text-[10px] text-muted">
                     {o.mediaType === 'movie' ? 'Film' : 'TV'}
                     {o.year ? ` ${o.year}` : ''}
-                    {mine ? ' · your vote' : ''}
+                    {mine ? ', your vote' : ''}
                   </span>
                   {/* Whether anyone can actually play it should be able to
                       swing the vote, so it sits ON the ballot. */}
@@ -338,8 +373,8 @@ export function GroupPoll({ group, members, userId }: GroupPollProps) {
         </div>
       )}
 
-      {/* ---- closed vote: the pick ---- */}
-      {poll?.status === 'closed' && winner && (
+      {/* ---- closed vote: the pick (the owner can act on it) ---- */}
+      {poll?.status === 'closed' && winner && isOwner && (
         <div className="mp-card rounded-[22px] p-4">
           <div className="flex items-center gap-3">
             {winner.posterPath ? (
@@ -368,31 +403,57 @@ export function GroupPoll({ group, members, userId }: GroupPollProps) {
               </p>
             </div>
           </div>
-          {isOwner && (
-            <div className="mt-3 flex items-center gap-2">
-              <CtaButton
-                tone="teal"
-                disabled={busy}
-                onClick={() => void handleStartWinner()}
-                className="flex-1 py-2.5 text-[13px]"
-              >
-                {busy ? 'One sec…' : 'Start the round'}
-              </CtaButton>
-              <button
-                type="button"
-                disabled={busy}
-                onClick={() => setBuilding(true)}
-                className="shrink-0 rounded-full border border-line px-3.5 py-2.5 text-[12px] font-semibold text-muted transition-colors hover:text-text disabled:opacity-50"
-              >
-                New vote
-              </button>
-            </div>
-          )}
+          <div className="mt-3 flex items-center gap-2">
+            <CtaButton
+              tone="teal"
+              disabled={busy}
+              onClick={() => void handleStartWinner()}
+              className="flex-1 py-2.5 text-[13px]"
+            >
+              {busy ? 'One sec…' : 'Start the round'}
+            </CtaButton>
+            <button
+              type="button"
+              disabled={busy}
+              onClick={() => setBuilding(true)}
+              className="shrink-0 rounded-full border border-line px-3.5 py-2.5 text-[12px] font-semibold text-muted transition-colors hover:text-text disabled:opacity-50"
+            >
+              New vote
+            </button>
+          </div>
+        </div>
+      )}
+      {/* A member has nothing to do with the pick, so it is a line, not a card. */}
+      {poll?.status === 'closed' && winner && !isOwner && (
+        <p className="px-1 text-[13px] leading-snug text-muted">
+          The group picked <span className="font-semibold text-text">{winner.name}</span> with{' '}
+          {winner.voterIds.length} of {totalVotes} vote{totalVotes === 1 ? '' : 's'}.
+        </p>
+      )}
+      {noClearPick && (
+        <p className="mb-2.5 px-1 text-[13px] leading-snug text-muted">No clear pick.</p>
+      )}
+
+      {/* The start control below assumes there is no vote. After a load that
+          got no answer that is a guess, so say so. */}
+      {isOwner && poll === null && loadFailed && (
+        <div role="alert" className="mb-2 px-1 text-[13px] leading-snug text-coral">
+          Could not load the vote.
+          <button
+            type="button"
+            onClick={() => {
+              setLoadFailed(false)
+              void load()
+            }}
+            className="min-h-11 px-3 underline"
+          >
+            Try again
+          </button>
         </div>
       )}
 
-      {/* ---- owner: start a vote ---- */}
-      {isOwner && poll === null && !building && (
+      {/* ---- owner: start a vote (also after a vote that picked nothing) ---- */}
+      {isOwner && (poll === null || noClearPick) && !building && (
         <button
           type="button"
           onClick={() => setBuilding(true)}
@@ -464,6 +525,15 @@ export function GroupPoll({ group, members, userId }: GroupPollProps) {
             className={`${fieldClassSm} mt-3 w-full`}
           />
           {searching && <p className="mt-1.5 px-1 font-mono text-[10px] text-muted">searching…</p>}
+          {/* No answer is not "no matches". */}
+          {failed && (
+            <div role="alert" className="mt-2 px-1 text-[13px] leading-snug text-coral">
+              Search is not responding.
+              <button type="button" onClick={retry} className="min-h-11 px-3 underline">
+                Try again
+              </button>
+            </div>
+          )}
           {results.length > 0 && candidates.length < 5 && (
             <ul className="mt-2 overflow-hidden rounded-xl border border-line bg-surface-2">
               {results.slice(0, 5).map((r, i) => (

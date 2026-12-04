@@ -11,7 +11,7 @@ import {
   startDm,
 } from '../lib/api'
 import type { GroupmateInfo, InboxEntry, MessageHit } from '../lib/api'
-import { colorForUser, colorForGroup } from '../lib/palette'
+import { colorForUser, colorForGroup, initialOf } from '../lib/palette'
 import { Avatar } from '../components/avatars'
 import { GroupMark, UnreadBadge } from '../components/ui'
 
@@ -245,7 +245,7 @@ export function MessagesScreen({ userId, onOpenThread, onBack }: MessagesScreenP
             className="grid h-9 w-9 shrink-0 place-items-center rounded-full font-display text-[15px] font-semibold text-bg"
             style={{ backgroundColor: colorForGroup(e.conversationId) }}
           >
-            {name.charAt(0).toUpperCase()}
+            {initialOf(name)}
           </span>
         ) : (
           <Avatar

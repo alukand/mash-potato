@@ -54,10 +54,13 @@ submit.
    npx supabase db push --linked
    ```
 
-   The first five went up on 2026-10-03 (`20261001180000` through
-   `20261003130000`), so the list should now show exactly two local-only
-   migrations: `20261003150000` (genre rubrics) and `20261203120000` (any
-   member can reveal once everyone is in). If Live's migrations
+   DONE: the first five went up on 2026-10-03 (`20261001180000` through
+   `20261003130000`) and the last two on 2026-12-04 (`20261003150000` genre
+   rubrics, `20261203120000` any member can reveal once everyone is in), with
+   the anon probe below passing. The list should now show no local-only
+   migration. Run it from the repo folder, never from another directory
+   (there `npx` fetches a newer CLI that sees no local migrations and
+   suggests a `migration repair` that must not be run). If Live's migrations
    (`20260928...`) appear, you are on the wrong branch.
    `db push` can end with a "failed to cache migrations catalog" certificate
    error and exit 255 AFTER the migrations land: check with `migration list`
@@ -77,8 +80,11 @@ submit.
    401, while `browse_open_groups` (the public catalogue) answers 200 and a
    made-up function name answers 404.
 
-2. **Functions.** Both went up on 2026-10-03. `tmdb-search` changed again on
-   2026-10-04 (the Where to watch filter), so deploy it once more:
+2. **Functions.** DONE. Both went up on 2026-10-03. `tmdb-search` changed
+   again on 2026-10-04 (the Where to watch filter) and on 2026-12-04 (search
+   takes a `limit`, the person filter is films only, a title's Stream list
+   includes ad-supported services) and was deployed again on 2026-12-04. If it
+   changes once more, deploy it from the repo folder:
 
    ```
    npx supabase functions deploy tmdb-search

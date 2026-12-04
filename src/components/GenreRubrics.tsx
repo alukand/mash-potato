@@ -53,12 +53,11 @@ export function GenreRubrics({ userId, mode }: { userId: string; mode: TasteMode
 
   return (
     <div>
-      <p className="text-[13px] font-semibold">Which genre picks the rubric</p>
+      <p className="text-[13px] font-semibold">Which genre a solo rating is scored as</p>
       <p className="mt-1 text-[12px] leading-snug text-muted">
-        Most titles have more than one genre. This decides which one your solo ratings use;
-        each group sets its own for its rounds.
+        Most titles have more than one genre. Each group sets its own for its rounds.
       </p>
-      <div role="radiogroup" aria-label="Which genre picks the rubric" className="mt-2.5 flex gap-2">
+      <div role="radiogroup" aria-label="Which genre a solo rating is scored as" className="mt-2.5 flex gap-2">
         {(['first', 'order'] as const).map((value) => (
           <button
             key={value}
@@ -69,7 +68,7 @@ export function GenreRubrics({ userId, mode }: { userId: string; mode: TasteMode
             onClick={() => void changeRule(value)}
             className={pill(rule === value)}
           >
-            {value === 'first' ? "The title's first genre" : 'Our genre order'}
+            {value === 'first' ? "The title's main genre" : 'Our fixed order'}
           </button>
         ))}
       </div>
@@ -82,7 +81,7 @@ export function GenreRubrics({ userId, mode }: { userId: string; mode: TasteMode
       <p className="mt-2 text-[12px] leading-snug text-muted">
         {rule === 'order'
           ? `Our order: ${genreOrderText()}.`
-          : 'The first genre listed for a title picks its rubric.'}
+          : 'The main genre is the first one listed for a title.'}
       </p>
 
       <div className="mt-5 border-t border-line/50 pt-4">

@@ -63,8 +63,26 @@ export function CreateGroupScreen({
   }
 
   return (
-    <div className="flex min-h-dvh flex-col justify-center px-5 py-10">
-      <div className="mx-auto w-full max-w-[400px]">
+    <div className={`flex min-h-dvh flex-col px-5 pb-10 ${onBack ? 'pt-safe' : 'pt-10'}`}>
+      {/* Pushed from inside the app: the way back sits top-left, where every
+          other pushed screen keeps it, not under the whole form. */}
+      {onBack && (
+        <header className="mp-rise mb-6 flex items-center gap-3">
+          <button
+            type="button"
+            onClick={onBack}
+            className="grid h-11 w-11 shrink-0 place-items-center rounded-full border border-line/60 text-text transition-colors hover:text-teal"
+            aria-label="Back"
+          >
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden>
+              <path d="m15 5-7 7 7 7" />
+            </svg>
+          </button>
+        </header>
+      )}
+      {/* flex-1 + justify-center keeps the form centred in what is left
+          under the header (and in the whole screen when there is none). */}
+      <div className="mx-auto flex w-full max-w-[400px] flex-1 flex-col justify-center">
         <header className="mp-rise mb-8 flex flex-col items-center text-center">
           <Logo className="h-16 w-16" />
           <h1 className="mt-4 font-display text-[28px] font-semibold leading-tight">
@@ -127,14 +145,18 @@ export function CreateGroupScreen({
           </p>
         )}
 
-        <button
-          type="button"
-          onClick={() => (onBack ? onBack() : void signOutWithPushCleanup())}
-          className="mp-rise mx-auto mt-6 block font-mono text-[10px] uppercase tracking-[0.14em] text-muted transition-colors hover:text-text"
-          style={{ animationDelay: '160ms' }}
-        >
-          {onBack ? 'Back' : 'Not you? Sign out'}
-        </button>
+        {/* The first-run gate has no screen behind it: the way out is to
+            sign out. */}
+        {!onBack && (
+          <button
+            type="button"
+            onClick={() => void signOutWithPushCleanup()}
+            className="mp-rise mx-auto mt-2.5 block min-h-11 px-3 font-mono text-[10px] uppercase tracking-[0.14em] text-muted transition-colors hover:text-text"
+            style={{ animationDelay: '160ms' }}
+          >
+            Not you? Sign out
+          </button>
+        )}
       </div>
     </div>
   )

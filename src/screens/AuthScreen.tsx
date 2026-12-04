@@ -39,7 +39,10 @@ export function AuthScreen({ onBack }: AuthScreenProps = {}) {
   const [password, setPassword] = useState('')
   const [code, setCode] = useState('')
   const [sent, setSent] = useState(false)
-  const [busy, setBusy] = useState(false)
+  // Which action is in flight. Resend has its own busy label, so the main
+  // button never claims a sign-in while an email is only being sent again.
+  const [action, setAction] = useState<'submit' | 'resend' | null>(null)
+  const busy = action !== null
   const inFlight = useRef(false)
   const [resendIn, setResendIn] = useState(0)
   const [notice, setNotice] = useState<string | null>(null)
@@ -71,28 +74,28 @@ export function AuthScreen({ onBack }: AuthScreenProps = {}) {
   async function submit(event: FormEvent) {
     event.preventDefault()
     if (inFlight.current) return
-    inFlight.current = true; setBusy(true); setError(null); setNotice(null)
+    inFlight.current = true; setAction('submit'); setError(null); setNotice(null)
     try {
       if (mode === 'password') await signIn(email.trim(), password)
       else if (!sent) await sendEmail()
       else if (mode === 'forgot') await resetPasswordWithCode(email.trim(), code.trim(), password)
       else await verifySignInCode(email.trim(), code.trim())
     } catch (err) { setError(err instanceof Error ? err.message : 'Please try again.') }
-    finally { inFlight.current = false; setBusy(false) }
+    finally { inFlight.current = false; setAction(null) }
   }
 
   async function resend() {
     if (inFlight.current || resendIn > 0) return
-    inFlight.current = true; setBusy(true); setError(null); setNotice(null)
+    inFlight.current = true; setAction('resend'); setError(null); setNotice(null)
     try { await sendEmail(); setNotice('A fresh email is on its way. Use the newest one.') }
     catch (err) { setError(err instanceof Error ? err.message : 'Could not resend. Please try again.') }
-    finally { inFlight.current = false; setBusy(false) }
+    finally { inFlight.current = false; setAction(null) }
   }
 
   if (!termsAgreed) return <TermsGate onBack={onBack} onAgree={() => { storeTermsAgreed(); setTermsAgreed(true) }} />
 
   const heading = mode === 'password' ? 'Welcome back' : mode === 'forgot' ? 'Reset your password' : sent ? 'Check your email' : 'Your next movie night starts here'
-  const label = busy ? (sent || mode === 'password' ? 'Signing in…' : 'Sending…') : mode === 'password' ? 'Sign in' : mode === 'forgot' ? (sent ? 'Set new password' : 'Send reset code') : sent ? 'Sign in with this code' : 'Email me a sign-in link'
+  const label = action === 'submit' ? (sent || mode === 'password' ? 'Signing in…' : 'Sending…') : mode === 'password' ? 'Sign in' : mode === 'forgot' ? (sent ? 'Set new password' : 'Send reset code') : sent ? 'Sign in with this code' : 'Email me a sign-in link'
 
   return <main className="flex min-h-dvh flex-col justify-center px-5 py-10">
     <div className="mx-auto w-full max-w-[400px]">
@@ -116,7 +119,7 @@ export function AuthScreen({ onBack }: AuthScreenProps = {}) {
         <p className="mt-3 text-center text-[12px] leading-relaxed text-muted">By continuing you agree to the <a href={TERMS_URL} target="_blank" rel="noreferrer" className="text-teal underline">Terms of Use</a> and <a href={PRIVACY_URL} target="_blank" rel="noreferrer" className="text-teal underline">Privacy Policy</a>, including zero tolerance for objectionable content or abusive users.</p>
         {sent && <>
           <p className="mt-5 text-center text-[12px] text-muted">Can’t find the email? Check your spam folder.</p>
-          <button type="button" disabled={busy || resendIn > 0} onClick={() => void resend()} className="mt-1 min-h-11 w-full text-[13px] font-semibold text-teal disabled:text-muted">{resendIn > 0 ? `Resend email in ${resendIn}s` : 'Resend email'}</button>
+          <button type="button" disabled={busy || resendIn > 0} onClick={() => void resend()} className="mt-1 min-h-11 w-full text-[13px] font-semibold text-teal disabled:text-muted">{action === 'resend' ? 'Sending…' : resendIn > 0 ? `Resend email in ${resendIn}s` : 'Resend email'}</button>
           <button type="button" disabled={busy} onClick={() => switchMode(mode)} className="min-h-11 w-full text-[13px] text-muted">Use a different email</button>
         </>}
         {!sent && <button type="button" disabled={busy} onClick={() => switchMode(mode === 'email' ? 'password' : 'email')} className="mt-4 min-h-11 w-full text-[13px] font-semibold text-muted">{mode === 'email' ? 'Sign in with a password instead' : 'Sign in with an email link instead'}</button>}

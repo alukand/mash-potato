@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react'
 import { Sheet } from './Sheet'
 import { fetchGroupmates, fetchInbox, fetchPeopleProfiles, sendMessage } from '../lib/api'
 import type { GroupmateInfo, InboxEntry } from '../lib/api'
-import { colorForGroup, colorForUser } from '../lib/palette'
+import { colorForGroup, colorForUser, initialOf } from '../lib/palette'
 import { Avatar } from './avatars'
 import { GroupMark } from './ui'
 
@@ -77,13 +77,17 @@ export function ShareToChatSheet({
     }
   }, [attempt])
 
-  // The close timer must not outlive the sheet.
-  useEffect(
-    () => () => {
+  // The close timer must not outlive the sheet, and a send that lands after
+  // the sheet was dismissed must not start one (it would close the next
+  // sheet that opens).
+  const gone = useRef(false)
+  useEffect(() => {
+    gone.current = false
+    return () => {
+      gone.current = true
       if (closeTimer.current) clearTimeout(closeTimer.current)
-    },
-    [],
-  )
+    }
+  }, [])
 
   function nameFor(e: InboxEntry): string {
     if (e.kind === 'dm') {
@@ -110,11 +114,14 @@ export function ShareToChatSheet({
     try {
       const target = await resolveShare()
       await sendMessage(e.conversationId, { ...target, body: note.trim() })
+      // Dismissed while it was sending: the message went, the sheet did too.
+      if (gone.current) return
       setBusyId(null)
       setSentId(e.conversationId)
       // Long enough to read "Sent to {name}" before the sheet goes.
       closeTimer.current = setTimeout(() => finish(e.conversationId), 900)
     } catch (err) {
+      if (gone.current) return
       setError(err instanceof Error ? err.message : 'Could not send that')
       setBusyId(null)
     }
@@ -191,7 +198,7 @@ export function ShareToChatSheet({
                   className="grid h-[34px] w-[34px] shrink-0 place-items-center rounded-full font-display text-[14px] font-semibold text-bg"
                   style={{ backgroundColor: colorForGroup(e.conversationId) }}
                 >
-                  {name.charAt(0).toUpperCase()}
+                  {initialOf(name)}
                 </span>
               ) : (
                 <Avatar

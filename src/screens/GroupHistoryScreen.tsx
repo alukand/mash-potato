@@ -78,7 +78,7 @@ function closenessWord(meanGap: number): string {
 }
 
 function gapLine(gap: CategoryGap): string {
-  return `${gap.label} — ${formatScore(gap.meanGap)} apart on average, over ${gap.nights} ${
+  return `${gap.label}: ${formatScore(gap.meanGap)} apart on average, over ${gap.nights} ${
     gap.nights === 1 ? 'night' : 'nights'
   }`
 }
@@ -120,7 +120,7 @@ function PairCard({
         <div className="min-w-0">
           <p className="truncate font-display text-[19px] font-semibold">{member.displayName}</p>
           <p className="text-[12px] text-muted">
-            {closenessWord(agreement.meanGap ?? 0)} · {formatScore(agreement.meanGap)} apart over{' '}
+            {closenessWord(agreement.meanGap ?? 0)}, {formatScore(agreement.meanGap)} apart over{' '}
             {agreement.nights} nights
           </p>
         </div>
@@ -172,6 +172,7 @@ export function GroupHistoryScreen({
   const [nights, setNights] = useState<GroupHistoryNight[] | undefined>(undefined)
   const [members, setMembers] = useState<MemberInfo[]>([])
   const [error, setError] = useState<string | null>(null)
+  const [retry, setRetry] = useState(0)
 
   useEffect(() => {
     let cancelled = false
@@ -185,13 +186,14 @@ export function GroupHistoryScreen({
       })
       .catch((err) => {
         if (cancelled) return
+        // nights stays undefined: a log that failed to load is not a group
+        // with too few nights, and must not be told "not enough nights yet".
         setError(err instanceof Error ? err.message : 'Could not load the history')
-        setNights([])
       })
     return () => {
       cancelled = true
     }
-  }, [groupId])
+  }, [groupId, retry])
 
   const recap = nights ? groupRecap(nights) : null
   const twins = nights ? tasteTwins(nights, userId, members.map((m) => m.userId)) : null
@@ -218,12 +220,22 @@ export function GroupHistoryScreen({
       </header>
 
       {error && (
-        <p className="mb-4 rounded-2xl border border-coral/30 bg-coral/5 px-4 py-3 text-[13px] text-coral">
+        <div
+          role="alert"
+          className="mb-4 rounded-2xl border border-coral/30 bg-coral/5 px-4 py-1 text-[13px] text-coral"
+        >
           {error}
-        </p>
+          <button
+            type="button"
+            onClick={() => setRetry((n) => n + 1)}
+            className="min-h-11 px-3 underline"
+          >
+            Try again
+          </button>
+        </div>
       )}
 
-      {nights === undefined && (
+      {nights === undefined && !error && (
         <p className="px-1 font-mono text-[11px] text-muted">reading the log…</p>
       )}
 
@@ -235,7 +247,7 @@ export function GroupHistoryScreen({
           <p className="mt-2 text-[13px] leading-relaxed text-muted">
             {recap.nights === 0
               ? 'Rate something together and this fills in.'
-              : `${recap.nights} ${recap.nights === 1 ? 'night' : 'nights'} in. After ${MIN_NIGHTS_FOR_A_CLAIM}, this page can tell you who you actually agree with — before that it would just be guessing.`}
+              : `${recap.nights} ${recap.nights === 1 ? 'night' : 'nights'} in. After ${MIN_NIGHTS_FOR_A_CLAIM}, this page can tell you who you actually agree with. Before that it would just be guessing.`}
           </p>
         </div>
       )}
@@ -252,7 +264,7 @@ export function GroupHistoryScreen({
             />
             {tilt && tilt.mine !== null && tilt.group !== null && (
               <Stat
-                label="You run"
+                label="You vs group"
                 value={`${tilt.mine - tilt.group >= 0 ? '+' : '−'}${formatScore(Math.abs(tilt.mine - tilt.group))}`}
               />
             )}
@@ -279,7 +291,7 @@ export function GroupHistoryScreen({
               )}
               {recap.mostDivisive && (
                 <NightRow
-                  label="Biggest fight"
+                  label="Most divided night"
                   night={recap.mostDivisive}
                   suffix={`${formatScore(recap.mostDivisive.value)} apart`}
                   onOpen={() => onOpenSession(recap.mostDivisive!.sessionId)}

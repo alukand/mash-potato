@@ -47,12 +47,21 @@ export function GroupGamesSettings({
     if (patch.takesMode !== undefined) setTakesMode(patch.takesMode)
     try {
       await setGroupGames(group.id, patch)
-      setSavedNote(note)
-      await onChanged()
     } catch (err) {
       setFights(before.fights)
       setTakesMode(before.takesMode)
       setError(err instanceof Error ? err.message : 'Could not change the games.')
+      setBusy(false)
+      return
+    }
+    setSavedNote(note)
+    // The write stood, so the refresh is on its own: if it fails, the other
+    // screens are a step behind until the next one. It must never put the
+    // toggles back or report a save that did not fail.
+    try {
+      await onChanged()
+    } catch {
+      // Quiet on purpose, see above.
     } finally {
       setBusy(false)
     }

@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react'
 import { createPortal } from 'react-dom'
 import type { CSSProperties, ReactNode } from 'react'
-import { colorForGroup } from '../lib/palette'
+import { colorForGroup, initialOf } from '../lib/palette'
 import { fetchWatchProviders, posterUrl } from '../lib/api'
 import type { WatchProvider, WatchProviders } from '../lib/api'
 import { scoreColor, scoreWord } from '../lib/scoreColor'
@@ -287,7 +287,7 @@ export function GroupMark({ groupId, name, size = 24, className = '' }: GroupMar
         backgroundColor: colorForGroup(groupId),
       }}
     >
-      {name.charAt(0).toUpperCase()}
+      {initialOf(name)}
     </span>
   )
 }

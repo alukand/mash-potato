@@ -239,9 +239,25 @@ top highlight, deep ambient shadow). Poster tiles add `.mp-poster-grain`.
   editor. Discussion opens on the group that has a round on this title, else
   on Everyone, which is the first chip.
 - **Chat thread** — owns the bottom of the screen: the tab bar is hidden and
-  the composer sits at the safe-area edge. Back is in the thread header.
+  the composer sits at the safe-area edge. Back is in the thread header, which
+  stays on screen. The thread opens at its newest message once; after that the
+  page follows a new message only when you are already at the end. "Show
+  earlier messages" loads the page above without moving what you were reading.
+  A reply quote is a tinted box with a hairline border, never a side stripe.
 - **Back keeps your place** — a pushed view remembers where the page under it
   was scrolled; Back returns there. A tab tap starts that tab at the top.
+  Discover comes back as you left it, signed in or out: the same search,
+  filters, results and loaded rows.
+- **No answer is not an empty state** — a search, shelf, sheet or list that
+  could not be reached says so in coral beside itself ("Search is not
+  responding.", "Could not reach the catalogue.") with a Try again button.
+  "No matches", "No chats yet" and "Nothing in here yet" are only ever said
+  about an answer that arrived.
+- **Playlist** — your own list's public switch is a labelled switch row. An
+  empty list of yours offers "Find something to add" (to Discover). A failed
+  rename, copy, remove or delete prints beside that control.
+- **Send to a chat** — every row names who it sends to. One tap sends once;
+  the row turns into "Sent to {name}" for a beat, then the sheet closes.
 - **Guided setup** — two visible steps: name and personal rubric, then the
   suggested starter group. Joining Test Group 1 confirms membership and explains
   rate → lock → Reveal before the first group opens. Magic-link entry and the
@@ -401,7 +417,9 @@ active group (`mp.activeGroupId`), Discover films/TV switch
 a blind scorecard in progress (`mp.scoreDraft.<sessionId>.<userId>`: sliders,
 one-liner and take, on this device only, cleared at the lock, pruned after 30
 days). Ephemeral on purpose: unsaved rubric edits, open disclosures, in-flight
-flags.
+flags. In memory only, gone on a reload: Discover's search, filter picks,
+results and loaded shelves (per account, fresh for 30 minutes), kept so Back
+lands on the same page.
 
 ## Tried / rejected log
 

@@ -42,6 +42,17 @@ function age(firstReported: string): { label: string; overdue: boolean } {
   return { label: days >= 1 ? `${days}d ago` : `${hours}h ago`, overdue: true }
 }
 
+/** Whether an unban recorded after this ban has already lifted it. */
+function alreadyLifted(ban: ModerationAction, log: ModerationAction[]): boolean {
+  const at = Date.parse(ban.createdAt)
+  return log.some(
+    (e) =>
+      e.action === 'unban' &&
+      e.targetUserId === ban.targetUserId &&
+      Date.parse(e.createdAt) > at,
+  )
+}
+
 function Pill({ children, tone }: { children: React.ReactNode; tone: 'muted' | 'coral' | 'gold' }) {
   const tint =
     tone === 'coral'
@@ -82,7 +93,7 @@ function QueueCard({
         {item.alreadyHidden && <Pill tone="gold">Auto-hidden</Pill>}
         {item.authorBanned && <Pill tone="coral">Author banned</Pill>}
         <span className={`ml-auto font-mono text-[10px] ${overdue ? 'text-coral' : 'text-muted'}`}>
-          {overdue ? `overdue · ${label}` : label}
+          {overdue ? `overdue, ${label}` : label}
         </span>
       </div>
 
@@ -99,7 +110,7 @@ function QueueCard({
       {item.reasons.length > 0 && (
         <p className="mb-3 text-[12px] text-muted">
           <span className="font-mono text-[9px] uppercase tracking-[0.14em]">Reported for</span>{' '}
-          {item.reasons.join(' · ')}
+          {item.reasons.join(', ')}
         </p>
       )}
 
@@ -166,7 +177,21 @@ function QueueCard({
   )
 }
 
-function LogRow({ entry, onUnban }: { entry: ModerationAction; onUnban: () => void }) {
+function LogRow({
+  entry,
+  lifted,
+  busy,
+  onUnban,
+}: {
+  entry: ModerationAction
+  /** A later unban already undid this ban, so there is nothing left to lift. */
+  lifted: boolean
+  busy: boolean
+  onUnban: () => void
+}) {
+  // Lifting a ban writes a permanent record like any other action, so it
+  // asks twice too.
+  const [confirmingLift, setConfirmingLift] = useState(false)
   const verb =
     entry.action === 'dismiss'
       ? 'dismissed a report on'
@@ -189,19 +214,48 @@ function LogRow({ entry, onUnban }: { entry: ModerationAction; onUnban: () => vo
         <span className="text-text">{object}</span>
       </p>
       {entry.note && <p className="mt-0.5 text-[12px] italic text-muted">“{entry.note}”</p>}
-      <div className="mt-1 flex items-center gap-3">
+      <div className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-1">
         <span className="font-mono text-[10px] text-muted">
           {new Date(entry.createdAt).toLocaleString()}
         </span>
         {/* A ban with no visible way back is a ban nobody reviews — and
             banning from the QUEUE records the content as target_kind, so
             keying this on 'user' hid it from the common path entirely. Key
-            it on the affected PERSON instead. */}
-        {entry.action === 'ban' && entry.targetUserId && (
-          <button type="button" onClick={onUnban} className="text-[12px] text-teal">
-            Lift ban
-          </button>
-        )}
+            it on the affected PERSON instead. Once a later unban has lifted
+            it the button goes: another tap would only write the same
+            permanent record again. */}
+        {entry.action === 'ban' &&
+          entry.targetUserId &&
+          !lifted &&
+          (confirmingLift ? (
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                disabled={busy}
+                onClick={onUnban}
+                className="min-h-11 rounded-full border border-teal/40 bg-teal/10 px-4 text-[13px] font-semibold text-teal disabled:opacity-50"
+              >
+                Yes, lift ban
+              </button>
+              <button
+                type="button"
+                disabled={busy}
+                onClick={() => setConfirmingLift(false)}
+                className="min-h-11 rounded-full border border-line/60 px-4 text-[13px] disabled:opacity-50"
+              >
+                Cancel
+              </button>
+            </div>
+          ) : (
+            <button
+              type="button"
+              onClick={() => setConfirmingLift(true)}
+              // A small link in a dense log: the ::before gives it a 44px target.
+              className="relative text-[12px] text-teal before:absolute before:-inset-x-2 before:-inset-y-3.5 before:content-['']"
+            >
+              Lift ban
+            </button>
+          ))}
       </div>
     </li>
   )
@@ -212,10 +266,26 @@ export default function ModerationScreen({ onBack }: { onBack: () => void }) {
   const [queue, setQueue] = useState<ModerationItem[] | undefined>(undefined)
   const [log, setLog] = useState<ModerationAction[]>([])
   const [pane, setPane] = useState<'queue' | 'log'>('queue')
-  const [busyId, setBusyId] = useState<string | null>(null)
+  // A set, not one id: several rows can be in flight at once, and a single id
+  // re-enabled one row the moment another started or finished.
+  const [busyIds, setBusyIds] = useState<ReadonlySet<string>>(() => new Set())
   const [error, setError] = useState<string | null>(null)
+  // A load that failed is not an answer about who is asking. It keeps its own
+  // flag, so a moderator who opens this offline gets a retry, not the refusal.
+  const [loadFailed, setLoadFailed] = useState(false)
+
+  function markBusy(id: string, on: boolean) {
+    setBusyIds((prev) => {
+      const next = new Set(prev)
+      if (on) next.add(id)
+      else next.delete(id)
+      return next
+    })
+  }
 
   const load = useCallback(async () => {
+    setError(null)
+    setLoadFailed(false)
     try {
       const mod = await fetchAmModerator()
       setAllowed(mod)
@@ -225,7 +295,7 @@ export default function ModerationScreen({ onBack }: { onBack: () => void }) {
       setLog(l)
     } catch (e) {
       setError(e instanceof Error ? e.message : 'Could not load the queue.')
-      setAllowed(false)
+      setLoadFailed(true)
     }
   }, [])
 
@@ -234,7 +304,8 @@ export default function ModerationScreen({ onBack }: { onBack: () => void }) {
   }, [load])
 
   async function act(item: ModerationItem, action: 'dismiss' | 'remove' | 'ban', note: string) {
-    setBusyId(item.contentId)
+    if (busyIds.has(item.contentId)) return
+    markBusy(item.contentId, true)
     setError(null)
     try {
       await resolveReport(item.kind, item.contentId, action, note)
@@ -246,17 +317,21 @@ export default function ModerationScreen({ onBack }: { onBack: () => void }) {
     } catch (e) {
       setError(e instanceof Error ? e.message : 'That did not go through.')
     } finally {
-      setBusyId(null)
+      markBusy(item.contentId, false)
     }
   }
 
   async function unban(userId: string) {
+    if (busyIds.has(userId)) return
+    markBusy(userId, true)
     setError(null)
     try {
       await setUserBanned(userId, false, 'lifted from the log')
       setLog(await fetchModerationLog())
     } catch (e) {
       setError(e instanceof Error ? e.message : 'That did not go through.')
+    } finally {
+      markBusy(userId, false)
     }
   }
 
@@ -268,7 +343,7 @@ export default function ModerationScreen({ onBack }: { onBack: () => void }) {
         <button
           type="button"
           onClick={onBack}
-          className="grid h-9 w-9 shrink-0 place-items-center rounded-full border border-line/60 text-text transition-colors hover:text-teal"
+          className="grid h-11 w-11 shrink-0 place-items-center rounded-full border border-line/60 text-text transition-colors hover:text-teal"
           aria-label="Back"
         >
           <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden>
@@ -282,12 +357,21 @@ export default function ModerationScreen({ onBack }: { onBack: () => void }) {
       </header>
 
       {error && (
-        <p className="mb-4 rounded-2xl border border-coral/30 bg-coral/5 px-4 py-3 text-[13px] text-coral">
+        <p role="alert" className="mb-4 rounded-2xl border border-coral/30 bg-coral/5 px-4 py-3 text-[13px] text-coral">
           {error}
         </p>
       )}
+      {loadFailed && (
+        <button
+          type="button"
+          onClick={() => void load()}
+          className="mb-4 min-h-11 rounded-full border border-line/60 px-4 text-[13px] transition-colors hover:border-teal/60 hover:text-teal"
+        >
+          Try again
+        </button>
+      )}
 
-      {allowed === undefined && <p className="px-1 font-mono text-[11px] text-muted">checking…</p>}
+      {allowed === undefined && !loadFailed && <p className="px-1 font-mono text-[11px] text-muted">checking…</p>}
 
       {allowed === false && (
         <p className="rounded-2xl border border-line/60 bg-surface/60 px-4 py-6 text-center text-[14px] text-muted">
@@ -295,7 +379,7 @@ export default function ModerationScreen({ onBack }: { onBack: () => void }) {
         </p>
       )}
 
-      {allowed && (
+      {allowed && !loadFailed && (
         <>
           <div className="mb-4 flex gap-2">
             {(['queue', 'log'] as const).map((p) => (
@@ -337,7 +421,7 @@ export default function ModerationScreen({ onBack }: { onBack: () => void }) {
                   <QueueCard
                     key={`${item.kind}:${item.contentId}`}
                     item={item}
-                    busy={busyId === item.contentId}
+                    busy={busyIds.has(item.contentId)}
                     onResolve={(action, note) => void act(item, action, note)}
                   />
                 ))}
@@ -357,6 +441,8 @@ export default function ModerationScreen({ onBack }: { onBack: () => void }) {
                     <LogRow
                       key={`${entry.createdAt}:${i}`}
                       entry={entry}
+                      lifted={alreadyLifted(entry, log)}
+                      busy={entry.targetUserId !== null && busyIds.has(entry.targetUserId)}
                       onUnban={() => entry.targetUserId && void unban(entry.targetUserId)}
                     />
                   ))}

@@ -376,7 +376,9 @@ export function Avatar({ avatarKey, displayName, color, size, className = '' }: 
         backgroundColor: color,
       }}
     >
-      {displayName.charAt(0).toUpperCase()}
+      {/* The first code point, not charAt(0): half of an emoji's surrogate
+          pair is a broken glyph. */}
+      {Array.from(displayName.trim())[0]?.toUpperCase() ?? ''}
     </span>
   )
 }

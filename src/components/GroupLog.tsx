@@ -48,15 +48,11 @@ export function GroupLog({
 
   return (
     <section className="mp-rise" style={{ animationDelay }}>
-      <div className="mb-1 flex items-baseline justify-between px-1">
+      <div className="mb-3 flex items-baseline justify-between px-1">
         <p className="text-[11px] font-semibold uppercase tracking-[0.2em] text-muted">
           Group log <span className="tabular ml-1 font-mono text-[10px]">{entries.length}</span>
         </p>
       </div>
-      {/* Say it out loud: the rows are doors, not a read-only history. */}
-      <p className="mb-3 px-1 text-[12px] leading-snug text-muted">
-        Tap any night to reopen its Reveal.
-      </p>
 
       {/* The group's memory in one quiet line — and the door to all of it.
           Same three-night floor the history screen uses before it will make
@@ -79,7 +75,7 @@ export function GroupLog({
             {best.titleName}
           </span>
           <span className="flex shrink-0 items-center gap-1 uppercase tracking-[0.12em] text-teal">
-            The story
+            The story so far
             <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden>
               <path d="m9 5 7 7-7 7" />
             </svg>

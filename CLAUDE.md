@@ -411,6 +411,45 @@ Behaviour the 2026-12-04 pass added. Each is a rule, not a nicety.
 - **Settings is a view.** GroupScreen and ProfileScreen collapse the rest of
   the page while Settings is open (`invisible h-0 overflow-hidden`, never
   unmounted and never `display: none`, which would replay every entrance).
+- **Discover remembers, because Back restores an offset.** The scroll hold
+  is `holdScroll` in `src/lib/scrollRestore.ts`, shared by App's view stack
+  and SignedOutShell (Discover, a title, Back). An offset only lands if the
+  first render after Back is the same page, and Discover unmounts on every
+  round trip, so DiscoverScreen keeps a module-level memo per account
+  (`memoFor`): the query, the filter picks, the last finished search, the last
+  filtered grid, every loaded shelf and the "Because you rated" seeds, fresh
+  for 30 minutes, in memory only. `useTmdbSearch` takes those results as its
+  `seed` and fetches nothing. Never add scroll code to DiscoverScreen itself.
+- **No answer is not "no matches".** `useTmdbSearch` returns `failed`,
+  `retry` and `settled`; one side failing still shows the other, and nothing
+  at all is a failure. Callers print "Search is not responding." with Try
+  again (StartRound, Discover), and "No matches" only for a settled search.
+  Discover's shelves do the same through `CatalogueDown` on the first shelf.
+  The same law holds in the sheets: ShareToChatSheet and GroupInviteSheet show
+  a failed load as a failure with Try again, never as an empty list, and the
+  invite sheet renders no Start control on a rubric it could not read (a
+  round started then would freeze the default rubric).
+- **`tmdb-search` serves the 1.0 app too.** Its `search` op takes an optional
+  `limit` (1 to 20). With none it returns 8, the length the shipped
+  dropdowns were built for; the 1.1 client asks for 20 and trims per caller
+  (`cap` in `useTmdbSearch`). Any change to a deployed function's response
+  must keep the old request's answer as it was. The `discover` op applies
+  the person filter to films only (TMDB's TV discover ignores it), and a
+  title's Stream list is flatrate + free + ads, the same three kinds the
+  Stream filter matches.
+- **A thread pages by `(created_at, id)`.** `fetchThread` takes
+  `before: { createdAt, id }`, the same pair the query orders by, as a quoted
+  PostgREST `or()` filter; a timestamp-only cursor skipped or repeated
+  messages that share a timestamp at a page edge. ThreadScreen scrolls to the
+  end ONCE on open; after that it follows a new newest message only when the
+  reader is within 120px of the end, and loading earlier messages keeps the
+  message that was on top where it was.
+- **One tap, one send.** ShareToChatSheet sends once per open sheet (every
+  row disables while a send is in flight and after it lands), names chats
+  with people you share no group with from `public_profile`, and confirms
+  "Sent to {name}" for a beat before `onSent`. GroupInviteSheet looks for a
+  live blind round again right before `createSession`, with no fallback: a
+  failed look is not "nothing live".
 
 ## Commands
 
@@ -906,15 +945,23 @@ Behaviour the 2026-12-04 pass added. Each is a rule, not a nicety.
   and the web app. The database and functions are ready for it, so it is
   fast-forwarded to `release-1.1` after the TestFlight check and before the
   review submission (App Review reads the privacy policy).
-- Hosted Supabase has every migration through `20261003130000`. The owner
-  pushed those five and deployed `tmdb-search` and `send-push` on 2026-10-03.
-  The anon probe then passed: all 32 new functions answered 401,
-  `browse_open_groups` 200 and a made-up name 404. The hosted `tmdb-search`
-  serves `seasonList` and the `season` op. NOT hosted yet:
-  `20261003150000` (genre rubrics), `20261203120000` (reveal when everyone
-  is in; until it lands a member's one-tap Reveal is refused and the scorer
-  says so), and the `tmdb-search` with the Where to watch filter (its
-  `services` op).
+- Hosted Supabase has EVERY migration on `release-1.1`, through
+  `20261203120000`. Five went up on 2026-10-03 with `tmdb-search` and
+  `send-push`; the last two (`20261003150000` genre rubrics,
+  `20261203120000` reveal when everyone is in) on 2026-12-04. The anon probe
+  passed both times: on 2026-12-04 `reveal_session` and `following_feed`
+  answered 401, `browse_open_groups` 200 and a made-up name 404. The push
+  ended with the "failed to cache migrations catalog" certificate warning
+  AFTER both migrations landed; `migration list --linked` is the check.
+  Run every hosted command from the repo folder: from anywhere else `npx`
+  fetches a newer CLI that finds no local migrations and suggests a
+  `migration repair --status reverted` over the whole history, which must
+  never be run. `tmdb-search` is current too: the owner deployed it from
+  the repo on 2026-12-04 (the Where to watch filter and its `services` op,
+  the `limit` on search, the films-only person filter, ads in a title's
+  Stream list). Checked with the anon key: a search with no `limit` (what
+  1.0 sends) returns 8, with `limit: 20` returns 20, and `services` answers.
+  Nothing on `release-1.1` is waiting on hosted.
 - Mash Potato Live (live shows, watch parties, giveaways) is parked, dormant,
   on branch `live-shows`. It is NOT in `master` or `release-1.1` in any form:
   no code, migrations, Edge Function, packages or docs. Its three migrations

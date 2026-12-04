@@ -17,6 +17,13 @@ import { PlaylistCard } from '../components/PlaylistCard'
 interface PublicProfileScreenProps {
   /** The person being viewed. */
   userId: string
+  /**
+   * The signed-in viewer, or null when nobody is signed in. Following takes
+   * an account and someone else to follow, so your own profile and a
+   * signed-out visit get no Follow block and make no follow request. Left
+   * out, the viewer is unknown and the block shows as it always has.
+   */
+  viewerId?: string | null
   onOpenPlaylist: (playlistId: string) => void
   /** Open a title from their shared ratings. */
   onOpenTitle: OpenTitle
@@ -27,18 +34,22 @@ interface PublicProfileScreenProps {
 // and their public playlists. Their ratings appear only to people who follow
 // them, and only if they chose to share them (20261002140000). Everything else
 // stays private by design.
-export function PublicProfileScreen({ userId, onOpenPlaylist, onOpenTitle, onBack }: PublicProfileScreenProps) {
+export function PublicProfileScreen({ userId, viewerId, onOpenPlaylist, onOpenTitle, onBack }: PublicProfileScreenProps) {
   const [profile, setProfile] = useState<PublicProfile | null | undefined>(undefined)
   const [error, setError] = useState<string | null>(null)
   const [follow, setFollow] = useState<FollowState | null>(null)
+  // A follow state that failed to load is not "nothing to show": it gets a
+  // retry where the block would have been.
+  const [followFailed, setFollowFailed] = useState(false)
+  /** Bumped by "Try again" to re-read the follow state. */
+  const [followTry, setFollowTry] = useState(0)
   const [ratings, setRatings] = useState<FeedRating[]>([])
   const [followBusy, setFollowBusy] = useState(false)
+  const canFollow = viewerId === undefined || (viewerId !== null && viewerId !== userId)
 
   useEffect(() => {
     let cancelled = false
     setProfile(undefined)
-    setFollow(null)
-    setRatings([])
     fetchPublicProfile(userId)
       .then((p) => !cancelled && setProfile(p))
       .catch((err) => {
@@ -46,6 +57,19 @@ export function PublicProfileScreen({ userId, onOpenPlaylist, onOpenTitle, onBac
         setProfile(null)
         setError(err instanceof Error ? err.message : 'Could not load this profile')
       })
+    return () => {
+      cancelled = true
+    }
+  }, [userId])
+
+  // Its own effect, so "Try again" re-reads the follow state without
+  // reloading the profile above it.
+  useEffect(() => {
+    let cancelled = false
+    setFollow(null)
+    setFollowFailed(false)
+    setRatings([])
+    if (!canFollow) return
     fetchFollowState(userId)
       .then((s) => {
         if (cancelled) return
@@ -56,11 +80,11 @@ export function PublicProfileScreen({ userId, onOpenPlaylist, onOpenTitle, onBac
             .catch(() => {})
         }
       })
-      .catch(() => !cancelled && setFollow(null))
+      .catch(() => !cancelled && setFollowFailed(true))
     return () => {
       cancelled = true
     }
-  }, [userId])
+  }, [userId, canFollow, followTry])
 
   async function toggleFollow() {
     if (!follow || followBusy) return
@@ -89,7 +113,7 @@ export function PublicProfileScreen({ userId, onOpenPlaylist, onOpenTitle, onBac
         <button
           type="button"
           onClick={onBack}
-          className="grid h-9 w-9 place-items-center rounded-full border border-line/60 text-text transition-colors hover:text-teal"
+          className="grid h-11 w-11 place-items-center rounded-full border border-line/60 text-text transition-colors hover:text-teal"
           aria-label="Back"
         >
           <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden>
@@ -130,7 +154,19 @@ export function PublicProfileScreen({ userId, onOpenPlaylist, onOpenTitle, onBac
           </section>
 
           {/* ---- follow: shows only what they choose to share ---- */}
-          {follow && (
+          {canFollow && followFailed && (
+            <div role="alert" className="mp-rise mt-5 text-center text-[13px] leading-snug text-coral">
+              Could not load.
+              <button
+                type="button"
+                onClick={() => setFollowTry((n) => n + 1)}
+                className="min-h-11 px-3 underline"
+              >
+                Try again
+              </button>
+            </div>
+          )}
+          {canFollow && follow && (
             <section className="mp-rise mt-5" style={{ animationDelay: '40ms' }}>
               <button
                 type="button"
@@ -173,7 +209,7 @@ export function PublicProfileScreen({ userId, onOpenPlaylist, onOpenTitle, onBac
             </p>
             {profile.groups.length === 0 ? (
               <p className="px-1 text-[13px] leading-snug text-muted">
-                {profile.displayName} keeps their groups private.
+                No groups to show.
               </p>
             ) : (
               <div className="flex flex-wrap gap-1.5">

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { blockUser, decideJoinRequest, fetchPendingJoinRequests } from '../lib/api'
 import type { JoinRequest } from '../lib/api'
 import { colorForUser } from '../lib/palette'
@@ -22,6 +22,7 @@ export function JoinRequests({
   groupId,
   userId,
   onApproved,
+  refreshTick,
 }: {
   groupId: string
   userId: string
@@ -31,13 +32,23 @@ export function JoinRequests({
   refreshTick?: number
 }) {
   const [requests, setRequests] = useState<JoinRequest[] | null>(null)
-  const [busy, setBusy] = useState<string | null>(null)
+  /** The load got no answer, which is not the same as nobody waiting. */
+  const [loadFailed, setLoadFailed] = useState(false)
+  // A Set, not one id: with two answers in flight, the first to finish must
+  // not re-enable the row that is still waiting on its own.
+  const [busy, setBusy] = useState<ReadonlySet<string>>(() => new Set())
+  /** The request whose actions are showing the block confirm. */
+  const [confirmBlock, setConfirmBlock] = useState<string | null>(null)
   const [error, setError] = useState<string | null>(null)
 
   const load = useCallback(() => {
     fetchPendingJoinRequests(groupId)
-      .then(setRequests)
-      .catch(() => setRequests([]))
+      .then((rows) => {
+        setRequests(rows)
+        setLoadFailed(false)
+      })
+      // Whatever is on screen stays: a failed reload is not an empty queue.
+      .catch(() => setLoadFailed(true))
   }, [groupId])
 
   useEffect(() => {
@@ -45,25 +56,62 @@ export function JoinRequests({
     load()
   }, [load])
 
+  // Back from the background, or a push was tapped (someone asked to join):
+  // load again. Not on mount, where the effect above already loads, and
+  // without clearing the list first, so the queue does not blink.
+  const seenTick = useRef(refreshTick)
+  useEffect(() => {
+    if (seenTick.current === refreshTick) return
+    seenTick.current = refreshTick
+    load()
+  }, [refreshTick, load])
+
   async function decide(request: JoinRequest, approve: boolean, block = false) {
-    if (busy) return
-    setBusy(request.id)
+    if (busy.has(request.id)) return
+    setBusy((prev) => new Set(prev).add(request.id))
     setError(null)
     try {
       await decideJoinRequest(request.id, approve)
       // Blocking also stops them asking again (request_to_join checks it).
       if (block) await blockUser(userId, request.userId)
       setRequests((prev) => prev?.filter((r) => r.id !== request.id) ?? prev)
+      setConfirmBlock((id) => (id === request.id ? null : id))
       if (approve) onApproved()
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Could not answer that request')
       load()
     } finally {
-      setBusy(null)
+      setBusy((prev) => {
+        const next = new Set(prev)
+        next.delete(request.id)
+        return next
+      })
     }
   }
 
-  if (!requests || requests.length === 0) return null
+  // Settings can say "2 people are waiting", so a queue that failed to load
+  // has to say so here: rendering nothing would read as nobody waiting.
+  if (!requests) {
+    if (!loadFailed) return null
+    return (
+      <section className="mp-rise order-[-2] mb-6">
+        <div role="alert" className="px-1 text-[13px] leading-snug text-coral">
+          Could not load join requests.
+          <button
+            type="button"
+            onClick={() => {
+              setLoadFailed(false)
+              load()
+            }}
+            className="min-h-11 px-3 underline"
+          >
+            Try again
+          </button>
+        </div>
+      </section>
+    )
+  }
+  if (requests.length === 0) return null
 
   return (
     <section className="mp-rise order-[-2] mb-6">
@@ -101,32 +149,62 @@ export function JoinRequests({
                 </p>
               </div>
             )}
-            <div className="mt-3 flex gap-2">
-              <button
-                type="button"
-                disabled={busy !== null}
-                onClick={() => void decide(r, true)}
-                className="min-h-11 flex-1 rounded-full bg-teal px-4 text-[13px] font-semibold text-bg transition-transform active:scale-[0.98] disabled:opacity-60"
-              >
-                {busy === r.id ? 'Saving…' : 'Approve'}
-              </button>
-              <button
-                type="button"
-                disabled={busy !== null}
-                onClick={() => void decide(r, false)}
-                className="min-h-11 flex-1 rounded-full border border-line px-4 text-[13px] font-semibold text-muted transition-colors hover:text-text disabled:opacity-60"
-              >
-                Decline
-              </button>
-            </div>
-            <button
-              type="button"
-              disabled={busy !== null}
-              onClick={() => void decide(r, false, true)}
-              className="mt-1 min-h-11 w-full text-[12px] font-semibold text-muted transition-colors hover:text-coral disabled:opacity-60"
-            >
-              Decline and block {r.displayName}
-            </button>
+            {/* Blocking cannot be taken back from this page, so it asks
+                first, in place of the row's actions. */}
+            {confirmBlock === r.id ? (
+              <div className="mt-3 rounded-2xl border border-coral/30 bg-coral/5 p-3.5">
+                <p className="text-[13px] leading-snug text-muted">
+                  Block {r.displayName}? They cannot ask again.
+                </p>
+                <div className="mt-3 flex gap-2">
+                  <button
+                    type="button"
+                    disabled={busy.has(r.id)}
+                    onClick={() => setConfirmBlock(null)}
+                    className="min-h-11 shrink-0 rounded-full border border-line px-4 text-[13px] font-semibold text-muted transition-colors hover:text-text disabled:opacity-60"
+                  >
+                    Keep
+                  </button>
+                  <button
+                    type="button"
+                    disabled={busy.has(r.id)}
+                    onClick={() => void decide(r, false, true)}
+                    className="min-h-11 flex-1 rounded-full bg-coral/90 px-3 text-[13px] font-bold text-bg transition-transform active:scale-[0.98] disabled:opacity-60"
+                  >
+                    {busy.has(r.id) ? 'Saving…' : 'Decline and block'}
+                  </button>
+                </div>
+              </div>
+            ) : (
+              <>
+                <div className="mt-3 flex gap-2">
+                  <button
+                    type="button"
+                    disabled={busy.has(r.id)}
+                    onClick={() => void decide(r, true)}
+                    className="min-h-11 flex-1 rounded-full bg-teal px-4 text-[13px] font-semibold text-bg transition-transform active:scale-[0.98] disabled:opacity-60"
+                  >
+                    {busy.has(r.id) ? 'Saving…' : 'Approve'}
+                  </button>
+                  <button
+                    type="button"
+                    disabled={busy.has(r.id)}
+                    onClick={() => void decide(r, false)}
+                    className="min-h-11 flex-1 rounded-full border border-line px-4 text-[13px] font-semibold text-muted transition-colors hover:text-text disabled:opacity-60"
+                  >
+                    Decline
+                  </button>
+                </div>
+                <button
+                  type="button"
+                  disabled={busy.has(r.id)}
+                  onClick={() => setConfirmBlock(r.id)}
+                  className="mt-1 min-h-11 w-full text-[12px] font-semibold text-muted transition-colors hover:text-coral disabled:opacity-60"
+                >
+                  Decline and block {r.displayName}
+                </button>
+              </>
+            )}
           </article>
         ))}
       </div>

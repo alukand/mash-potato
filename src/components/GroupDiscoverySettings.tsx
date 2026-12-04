@@ -59,13 +59,19 @@ export function GroupDiscoverySettings({ groupId }: { groupId: string }) {
         : 'Searchable: anyone with an account can join. Your group name and member count appear in search.'
   const questionChanged = (settings?.joinQuestion ?? '') !== question.trim()
 
+  // The same section label + card as every other block in group Settings
+  // (what sits inside the card is not re-indented).
   return <section className="mp-rise mt-5">
-    <h2 className="text-[15px] font-semibold">Who can find and join this group?</h2>
-    <p className="mt-2 text-[13px] leading-snug text-muted">{summary}</p>
+    <div className="mb-3 flex items-baseline justify-between px-1">
+      <h2 className="text-[11px] font-semibold uppercase tracking-[0.2em] text-muted">Who can find and join</h2>
+    </div>
+    <div className="mp-card rounded-[26px] p-5">
+    <p className="text-[13px] leading-snug text-muted">{summary}</p>
     {error && <div role="alert" className="mt-2 text-[13px] text-coral">{error}{enabled === null && <button type="button" onClick={() => { setError(null); setRetry((n) => n + 1) }} className="min-h-11 px-3 underline">Try again</button>}</div>}
     {confirm ? <div className="mp-rise mt-3 rounded-2xl border border-gold/30 p-4"><p className="text-[13px]">Make this group searchable? New members can read group chat and watchlists. Reveals still require their own locked scorecard.</p><div className="mt-3 flex gap-2"><button type="button" disabled={busy} onClick={() => setConfirm(false)} className="min-h-11 flex-1 text-[13px] text-muted">Keep invite only</button><button type="button" disabled={busy} onClick={() => void change()} className="min-h-11 flex-1 text-[13px] font-semibold text-teal">{busy ? 'Saving…' : 'Make searchable'}</button></div></div> : <button type="button" disabled={busy || enabled === null} onClick={() => enabled ? void change() : setConfirm(true)} className="mt-3 min-h-11 w-full rounded-full border border-line px-4 text-[13px] font-semibold text-teal disabled:opacity-50">{busy ? 'Saving…' : enabled === null ? 'Loading…' : enabled ? 'Make invite only' : 'Make group searchable'}</button>}
 
-    {enabled && settings && <div className="mp-rise mt-4 rounded-2xl border border-line/70 p-4">
+    {/* Inside a card this is a divided part, not a box in a box. */}
+    {enabled && settings && <div className="mp-rise mt-5 border-t border-line/50 pt-4">
       <p className="text-[13px] font-semibold">When someone finds it</p>
       <div role="radiogroup" aria-label="How people join" className="mt-2.5 flex gap-2">
         {(['open', 'approval'] as const).map((policy) => {
@@ -82,5 +88,6 @@ export function GroupDiscoverySettings({ groupId }: { groupId: string }) {
       {savedNote && <p role="status" className="mt-2 text-center text-[12px] text-teal">{savedNote}</p>}
       {settings.pendingCount > 0 && <p className="mt-2 text-[12px] text-muted">{settings.pendingCount} {settings.pendingCount === 1 ? 'person is' : 'people are'} waiting: their requests are at the top of the group.</p>}
     </div>}
+    </div>
   </section>
 }

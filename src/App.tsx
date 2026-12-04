@@ -695,6 +695,7 @@ function App() {
             {top.kind === 'user' && (
               <PublicProfileScreen
                 userId={top.userId}
+                viewerId={userId}
                 onOpenPlaylist={(id) => pushView({ kind: 'playlist', playlistId: id })}
                 onOpenTitle={openTitle}
                 onBack={popView}

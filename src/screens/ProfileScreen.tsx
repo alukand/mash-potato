@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import {
   createPlaylist,
   deleteMyAccount,
@@ -15,13 +15,15 @@ import {
   fetchMyReviewedTitles,
   fetchMySavedTitles,
   requestEmailChange,
+  requestPasswordReset,
+  resetPasswordWithCode,
   setGroupVisibility,
+  verifyCurrentPassword,
   signOutLocal,
   updateMyAvatar,
   updateMyDisplayName,
   updateMyPassword,
   unblockUser,
-  verifyCurrentPassword,
   verifyEmailChange,
 } from '../lib/api'
 import { signOutWithPushCleanup } from '../lib/push'
@@ -43,6 +45,8 @@ import {
 } from '../components/ui'
 import { PlaylistCard } from '../components/PlaylistCard'
 import { PosterGrid } from '../components/PosterGrid'
+import type { PosterGridItem } from '../components/PosterGrid'
+import { Sheet } from '../components/Sheet'
 import { AddGroupMembers } from '../components/AddGroupMembers'
 import { PersonalRubrics } from '../components/PersonalRubrics'
 import { GenreRubrics } from '../components/GenreRubrics'
@@ -60,6 +64,76 @@ import type { OpenTitle } from '../lib/urlState'
  * lives here, so the count and the list are the same fact.
  */
 export type ProfileSection = 'groups' | 'rated' | 'saved'
+
+/**
+ * The fetches behind this screen, named so one that fails can say so. They
+ * used to share one Promise.all: a single rejection threw away the six that
+ * worked, and every shelf then read "Nothing yet".
+ */
+type LoadPart = 'reviewed' | 'rated' | 'saved' | 'playlists' | 'friends' | 'avatar' | 'mode'
+const ALL_PARTS: readonly LoadPart[] = ['reviewed', 'rated', 'saved', 'playlists', 'friends', 'avatar', 'mode']
+
+/** Two rows of the three-column poster grid. */
+const SHELF_CAP = 6
+
+/**
+ * Stands where a list would be when its fetch failed, in the app's retry
+ * recipe. A failed fetch is never drawn as an empty list: "Nothing yet" is a
+ * claim about you, and a false one.
+ */
+function LoadFailed({
+  onRetry,
+  busy = false,
+  message = 'Could not load.',
+  className = '',
+}: {
+  onRetry: () => void
+  /** A retry is already running. */
+  busy?: boolean
+  message?: string
+  className?: string
+}) {
+  return (
+    <div role="alert" className={`text-[13px] leading-snug text-coral ${className}`}>
+      {message}
+      <button type="button" disabled={busy} onClick={onRetry} className="min-h-11 px-3 underline disabled:opacity-50">
+        Try again
+      </button>
+    </div>
+  )
+}
+
+/**
+ * A poster shelf capped at two rows. Three open-ended grids buried Saved, the
+ * shelf opened weekly, under every title ever scored.
+ */
+function Shelf({ items, onOpenTitle }: { items: PosterGridItem[]; onOpenTitle: OpenTitle }) {
+  const [open, setOpen] = useState(false)
+  const box = useRef<HTMLDivElement>(null)
+  const capped = items.length > SHELF_CAP
+  return (
+    <div ref={box}>
+      <PosterGrid items={capped && !open ? items.slice(0, SHELF_CAP) : items} onOpenTitle={onOpenTitle} />
+      {capped && (
+        <button
+          type="button"
+          aria-expanded={open}
+          onClick={() => {
+            setOpen(!open)
+            // Collapsing takes away the rows above this button. Bring the
+            // shelf back into view, or the page lands somewhere below it.
+            if (open) {
+              requestAnimationFrame(() => box.current?.closest('section')?.scrollIntoView({ block: 'nearest' }))
+            }
+          }}
+          className="mt-1 min-h-11 px-1 text-[13px] font-semibold text-teal"
+        >
+          {open ? 'Show fewer' : `Show all ${items.length}`}
+        </button>
+      )}
+    </div>
+  )
+}
 
 interface ProfileScreenProps {
   userId: string
@@ -118,6 +192,11 @@ export function ProfileScreen({
   const [playlists, setPlaylists] = useState<PlaylistSummary[]>([])
   const [friends, setFriends] = useState<FriendInfo[]>([])
   const [loading, setLoading] = useState(true)
+  // What the load fetches: everything on arrival, then only the parts that
+  // failed when Try again is tapped, so a retry leaves alone what loaded.
+  const [loadParts, setLoadParts] = useState<readonly LoadPart[]>(ALL_PARTS)
+  /** Parts whose fetch failed. Their sections say so and offer Try again. */
+  const [loadFailed, setLoadFailed] = useState<readonly LoadPart[]>([])
   const [addFriendsOpen, setAddFriendsOpen] = useState(false)
   const [friendGroupId, setFriendGroupId] = useState('')
   const [rubricsOpen, setRubricsOpen] = useState(false)
@@ -134,16 +213,38 @@ export function ProfileScreen({
     requestAnimationFrame(() => document.getElementById(id)?.scrollIntoView({ behavior: 'auto', block: 'start' }))
   }
 
+  // 'loading' covers everything on arrival, and during Try again only the
+  // parts being fetched again: what already loaded stays on screen.
+  const partState = (part: LoadPart): 'loading' | 'failed' | 'ready' =>
+    loading && loadParts.includes(part) ? 'loading' : loadFailed.includes(part) ? 'failed' : 'ready'
+  const retryLoad = () => setLoadParts([...loadFailed])
+  /** A fetch outside the load settled one part: keep its section honest. */
+  const markPart = (part: LoadPart, ok: boolean) =>
+    setLoadFailed((prev) => (ok ? prev.filter((p) => p !== part) : prev.includes(part) ? prev : [...prev, part]))
+  // A count is printed only once it is known: "0 rated" off a failed fetch
+  // is a false statement about you.
+  const ratedKnown = partState('reviewed') === 'ready' && partState('rated') === 'ready'
+  const savedKnown = partState('saved') === 'ready'
+
+  /** Friends follow group membership, so joining or adding fetches them again. */
+  async function refreshFriends() {
+    setFriends(await fetchMyFriends(userId))
+    markPart('friends', true)
+  }
+
   // ---- new playlist + per-group visibility ----
   const [newListOpen, setNewListOpen] = useState(false)
   const [newListName, setNewListName] = useState('')
   const [listBusy, setListBusy] = useState(false)
+  const [listError, setListError] = useState<string | null>(null)
   const [visBusyId, setVisBusyId] = useState<string | null>(null)
+  const [visError, setVisError] = useState<string | null>(null)
 
   // ---- avatar picker ----
   const [avatarKey, setAvatarKey] = useState<string | null>(null)
   const [pickerOpen, setPickerOpen] = useState(false)
   const [avatarBusy, setAvatarBusy] = useState(false)
+  const [avatarError, setAvatarError] = useState<string | null>(null)
 
   /**
    * Whether to show the door to the report queue. This is a COURTESY, not a
@@ -154,22 +255,39 @@ export function ProfileScreen({
 
   /** Blocked people, for the unblock list (undefined = not loaded). */
   const [blocks, setBlocks] = useState<BlockedUser[] | undefined>(undefined)
+  // A failed fetch leaves `blocks` undefined. It used to become an empty
+  // list, which read "You have not blocked anyone" while the blocks stood.
+  const [blocksFailed, setBlocksFailed] = useState(false)
   const [unblockBusyId, setUnblockBusyId] = useState<string | null>(null)
+  const [blockError, setBlockError] = useState<string | null>(null)
+
+  function loadBlocks() {
+    void fetchMyBlocks()
+      .then((list) => {
+        setBlocks(list)
+        setBlocksFailed(false)
+      })
+      .catch(() => setBlocksFailed(true))
+  }
 
   async function handleUnblock(id: string) {
     setUnblockBusyId(id)
+    setBlockError(null)
     try {
       await unblockUser(id)
-      setBlocks(await fetchMyBlocks())
+      // Drop the row here instead of fetching the list again: a failed
+      // refetch used to leave an unblocked person on it.
+      setBlocks((prev) => prev?.filter((b) => b.userId !== id))
     } catch {
-      // non-fatal; the row simply stays
+      setBlockError('Could not unblock. Try again.')
     } finally {
       setUnblockBusyId(null)
     }
   }
 
-  // The header gear gates the account cluster (how you score, account, data,
-  // sign out, danger zone); the default view stays about you and your stuff.
+  // The header gear gates the settings cluster (how you score, account,
+  // privacy, your data, help, danger zone); the default view stays about you
+  // and your stuff.
   const [settingsOpen, setSettingsOpen] = useState(false)
   function toggleSettings() {
     setSettingsOpen((open) => {
@@ -177,12 +295,12 @@ export function ProfileScreen({
       if (open) {
         setDangerOpen(false)
         setDangerText('')
+        setSignOutOpen(false)
+        setSignOutError(null)
       } else {
         // Only fetched when the cluster opens: nobody needs their block list
         // on every Profile visit, and almost nobody is a moderator.
-        void fetchMyBlocks()
-          .then(setBlocks)
-          .catch(() => setBlocks([]))
+        loadBlocks()
         void fetchAmModerator()
           .then(setAmModerator)
           .catch(() => setAmModerator(false))
@@ -195,6 +313,7 @@ export function ProfileScreen({
   // ---- taste mode (Normie or Cinephile) ----
   const [tasteMode, setTasteMode] = useState<TasteMode | null>(null)
   const [modeBusy, setModeBusy] = useState(false)
+  const [modeError, setModeError] = useState<string | null>(null)
 
   // ---- account: email + password + deletion ----
   const [myEmail, setMyEmail] = useState<string | null>(null)
@@ -204,12 +323,24 @@ export function ProfileScreen({
   const [emailBusy, setEmailBusy] = useState(false)
   const [emailNotice, setEmailNotice] = useState<string | null>(null)
   const [emailError, setEmailError] = useState<string | null>(null)
+  // Bumped whenever the email or password form closes, so a request still in
+  // flight can tell it was cancelled and leave the form closed.
+  const emailAttempt = useRef(0)
+  const pwAttempt = useRef(0)
   const [pwOpen, setPwOpen] = useState(false)
+  // The emailed-code way in, for an account made with an email code (it has
+  // no current password to type) and for a forgotten one. True once sent.
+  const [pwCodeSent, setPwCodeSent] = useState(false)
+  const [pwCode, setPwCode] = useState('')
+  const [pwSending, setPwSending] = useState(false)
   const [pwCurrent, setPwCurrent] = useState('')
   const [pwNew, setPwNew] = useState('')
   const [pwBusy, setPwBusy] = useState(false)
   const [pwNotice, setPwNotice] = useState<string | null>(null)
   const [pwError, setPwError] = useState<string | null>(null)
+  const [signOutOpen, setSignOutOpen] = useState(false)
+  const [signOutBusy, setSignOutBusy] = useState(false)
+  const [signOutError, setSignOutError] = useState<string | null>(null)
   const [dangerOpen, setDangerOpen] = useState(false)
   const [dangerText, setDangerText] = useState('')
   const [dangerBusy, setDangerBusy] = useState(false)
@@ -240,14 +371,19 @@ export function ProfileScreen({
   }, [focusSection, loading, onFocusHandled])
 
   async function handleSendEmailCode() {
+    const attempt = emailAttempt.current
     setEmailBusy(true)
     setEmailError(null)
     setEmailNotice(null)
     try {
       await requestEmailChange(newEmail.trim())
+      // Cancelled while the request was out: stay closed. Moving to the code
+      // step here used to reopen a form the user had just dismissed.
+      if (attempt !== emailAttempt.current) return
       setEmailStage('verify')
       setEmailNotice(`Code sent to ${newEmail.trim()}.`)
     } catch (err) {
+      if (attempt !== emailAttempt.current) return
       setEmailError(err instanceof Error ? err.message : 'Could not send the code')
     } finally {
       setEmailBusy(false)
@@ -271,22 +407,109 @@ export function ProfileScreen({
     }
   }
 
+  /**
+   * The account email, read again if the first read has not landed. The
+   * password forms need it, and used to do nothing at all without it.
+   */
+  async function accountEmail(): Promise<string | null> {
+    if (myEmail) return myEmail
+    const email = await fetchMyEmail().catch(() => null)
+    if (email) setMyEmail(email)
+    return email
+  }
+
+  async function handleSendPasswordCode() {
+    if (pwBusy || pwSending) return
+    const attempt = pwAttempt.current
+    setPwSending(true)
+    setPwError(null)
+    setPwNotice(null)
+    try {
+      const email = await accountEmail()
+      if (attempt !== pwAttempt.current) return
+      if (!email) {
+        setPwError('Your email has not loaded yet. Try again.')
+        return
+      }
+      await requestPasswordReset(email)
+      // Cancelled while the request was out: the form stays as it was closed.
+      if (attempt !== pwAttempt.current) return
+      setPwNotice(
+        pwCodeSent
+          ? 'A fresh email is on its way. Use the newest one.'
+          : 'Enter the code from your email and choose a new password.',
+      )
+      setPwCodeSent(true)
+      setPwCurrent('')
+    } catch (err) {
+      if (attempt !== pwAttempt.current) return
+      setPwError(err instanceof Error ? err.message : 'Could not send the code')
+    } finally {
+      setPwSending(false)
+    }
+  }
+
   async function handleChangePassword() {
-    if (!myEmail) return
+    if (pwBusy || pwSending) return
+    const attempt = pwAttempt.current
+    // A failure after Cancel has nobody left to tell; a success still counts.
+    const fail = (message: string) => {
+      if (attempt === pwAttempt.current) setPwError(message)
+    }
     setPwBusy(true)
     setPwError(null)
     setPwNotice(null)
     try {
-      await verifyCurrentPassword(myEmail, pwCurrent)
-      await updateMyPassword(pwNew)
+      const email = await accountEmail()
+      if (!email) {
+        fail('Your email has not loaded yet. Try again.')
+        return
+      }
+      if (pwCodeSent) {
+        await resetPasswordWithCode(email, pwCode.trim(), pwNew)
+      } else {
+        try {
+          // Says "incorrect" only for a refused password; a dropped
+          // connection gets its own message (see api.ts).
+          await verifyCurrentPassword(email, pwCurrent)
+        } catch (err) {
+          fail(err instanceof Error ? err.message : 'Could not check your password. Try again.')
+          return
+        }
+        await updateMyPassword(pwNew)
+      }
       setPwOpen(false)
+      setPwCodeSent(false)
+      setPwCode('')
       setPwCurrent('')
       setPwNew('')
       setPwNotice('Password updated.')
     } catch (err) {
-      setPwError(err instanceof Error ? err.message : 'Could not update the password')
+      fail(err instanceof Error ? err.message : 'Could not update the password')
     } finally {
       setPwBusy(false)
+    }
+  }
+
+  async function handleSignOut() {
+    if (signOutBusy) return
+    setSignOutBusy(true)
+    setSignOutError(null)
+    try {
+      await signOutWithPushCleanup()
+    } catch {
+      // The server could not be told (no connection, usually), so forget the
+      // session on this device, as the delete path does.
+      try {
+        await signOutLocal()
+      } catch {
+        // falls through to the message
+      }
+      // signOutLocal swallows its own failure, and a sign out that worked
+      // takes this screen away with the session. Still being here means
+      // neither attempt took, so say so instead of sitting silent.
+      setSignOutBusy(false)
+      setSignOutError('Could not sign out. Try again.')
     }
   }
 
@@ -307,14 +530,17 @@ export function ProfileScreen({
   async function handlePickAvatar(key: string | null) {
     if (avatarBusy) return
     setAvatarBusy(true)
+    setAvatarError(null)
     try {
       await updateMyAvatar(userId, key)
       setAvatarKey(key)
+      markPart('avatar', true)
       setPickerOpen(false)
       // the header and member rows cache it; refresh them
       onNameChanged()
     } catch {
-      // non-fatal; the sheet stays open to retry
+      // the sheet stays open to retry, and says why nothing changed
+      setAvatarError('Could not save your avatar. Try again.')
     } finally {
       setAvatarBusy(false)
     }
@@ -328,7 +554,9 @@ export function ProfileScreen({
   const [nameError, setNameError] = useState<string | null>(null)
 
   // ---- data export ----
-  const [exportState, setExportState] = useState<'idle' | 'busy' | 'copied' | 'failed'>('idle')
+  const [exportState, setExportState] = useState<
+    'idle' | 'busy' | 'copied' | 'gatherFailed' | 'copyFailed'
+  >('idle')
 
   useEffect(() => {
     setShownName(displayName)
@@ -338,46 +566,44 @@ export function ProfileScreen({
   useEffect(() => {
     let cancelled = false
     setLoading(true)
-    Promise.all([
-      fetchMyReviewedTitles(userId),
-      fetchMyGlobalRatings(userId),
-      fetchMySavedTitles(userId),
-      fetchMyPlaylists(userId).catch(() => []),
-      fetchMyFriends(userId).catch(() => []),
-      fetchMyAvatarKey(userId).catch(() => null),
-      fetchMyTasteMode(userId).catch(() => null),
-    ])
-      .then(([r, g, s, p, f, a, mode]) => {
-        if (cancelled) return
-        setReviewed(r)
-        setRated(g)
-        setSaved(s)
-        setPlaylists(p)
-        setFriends(f)
-        setAvatarKey(a)
-        setTasteMode(mode)
-      })
-      .catch(() => {
-        if (cancelled) return
-        setReviewed([])
-        setRated([])
-        setSaved([])
-      })
-      .finally(() => !cancelled && setLoading(false))
+    function keep<T>(set: (value: T) => void) {
+      return (value: T) => {
+        if (!cancelled) set(value)
+      }
+    }
+    const fetches: Record<LoadPart, () => Promise<void>> = {
+      reviewed: () => fetchMyReviewedTitles(userId).then(keep(setReviewed)),
+      rated: () => fetchMyGlobalRatings(userId).then(keep(setRated)),
+      saved: () => fetchMySavedTitles(userId).then(keep(setSaved)),
+      playlists: () => fetchMyPlaylists(userId).then(keep(setPlaylists)),
+      friends: () => fetchMyFriends(userId).then(keep(setFriends)),
+      avatar: () => fetchMyAvatarKey(userId).then(keep(setAvatarKey)),
+      mode: () => fetchMyTasteMode(userId).then(keep(setTasteMode)),
+    }
+    // allSettled, so each fetch stands alone: what loads is kept, and what
+    // fails is named instead of every list being painted empty.
+    void Promise.allSettled(loadParts.map((part) => fetches[part]())).then((results) => {
+      if (cancelled) return
+      const failed = loadParts.filter((_, i) => results[i].status === 'rejected')
+      setLoadFailed((prev) => [...prev.filter((part) => !loadParts.includes(part)), ...failed])
+      setLoading(false)
+    })
     return () => {
       cancelled = true
     }
-  }, [userId])
+  }, [userId, loadParts])
 
   async function handleSwitchMode(next: TasteMode) {
     if (modeBusy || tasteMode === next) return
     const prev = tasteMode
     setModeBusy(true)
+    setModeError(null)
     setTasteMode(next)
     try {
       await updateMyTasteMode(userId, next)
     } catch {
       setTasteMode(prev)
+      setModeError('Could not switch. Try again.')
     } finally {
       setModeBusy(false)
     }
@@ -387,6 +613,9 @@ export function ProfileScreen({
     if (nameBusy) return
     const name = nameDraft.trim()
     if (name.length === 0 || name === shownName) {
+      // Enter on an emptied field: put the name back, or the pencil reopens
+      // a blank field.
+      setNameDraft(shownName)
       setEditingName(false)
       return
     }
@@ -411,25 +640,35 @@ export function ProfileScreen({
     const name = newListName.trim()
     if (name.length === 0) return
     setListBusy(true)
+    setListError(null)
     try {
       await createPlaylist(userId, name)
-      setPlaylists(await fetchMyPlaylists(userId))
-      setNewListName('')
-      setNewListOpen(false)
     } catch {
-      // non-fatal; the button re-enables
-    } finally {
+      setListError('Could not create the playlist. Try again.')
       setListBusy(false)
+      return
     }
+    // Created. Only the refresh can fail from here, and it must not read as a
+    // failed create: a retry would make a second list with the same name.
+    try {
+      setPlaylists(await fetchMyPlaylists(userId))
+      markPart('playlists', true)
+    } catch {
+      markPart('playlists', false)
+    }
+    setNewListName('')
+    setNewListOpen(false)
+    setListBusy(false)
   }
 
   async function handleToggleGroupVisibility(g: GroupInfo) {
     setVisBusyId(g.id)
+    setVisError(null)
     try {
       await setGroupVisibility(g.id, !g.isPublic)
       await onGroupsChanged()
     } catch {
-      // non-fatal
+      setVisError(`Could not update ${g.name}. Try again.`)
     } finally {
       setVisBusyId(null)
     }
@@ -455,10 +694,16 @@ export function ProfileScreen({
         await navigator.clipboard.writeText(await json)
       }
       setExportState('copied')
+      setTimeout(() => setExportState((s) => (s === 'copied' ? 'idle' : s)), 2500)
     } catch {
-      setExportState('failed')
+      // The write rejects whether the fetch or the copy failed. They are
+      // different problems, so ask the fetch which one it was.
+      const gathered = await json.then(
+        () => true,
+        () => false,
+      )
+      setExportState(gathered ? 'copyFailed' : 'gatherFailed')
     }
-    setTimeout(() => setExportState('idle'), 2500)
   }
 
   return (
@@ -498,7 +743,10 @@ export function ProfileScreen({
       <section className="mp-rise flex items-center gap-4">
         <button
           type="button"
-          onClick={() => setPickerOpen(true)}
+          onClick={() => {
+            setAvatarError(null)
+            setPickerOpen(true)
+          }}
           aria-label="Change your avatar"
           className="relative shrink-0 transition-transform active:scale-95"
         >
@@ -543,7 +791,7 @@ export function ProfileScreen({
                   setNameError(null)
                 }}
                 aria-label="Cancel"
-                className="shrink-0 rounded-full px-2 py-2 font-mono text-[10px] uppercase text-muted hover:text-text"
+                className="grid min-h-11 min-w-11 shrink-0 place-items-center rounded-full font-mono text-[10px] uppercase text-muted hover:text-text"
               >
                 ✕
               </button>
@@ -557,7 +805,8 @@ export function ProfileScreen({
                 type="button"
                 onClick={() => setEditingName(true)}
                 aria-label="Edit your display name"
-                className="grid h-7 w-7 shrink-0 place-items-center rounded-full border border-line/60 text-muted transition-colors hover:border-teal/50 hover:text-teal"
+                // hit area only: the pencil keeps its 28px look, the reach grows to 44px
+                className="relative grid h-7 w-7 shrink-0 place-items-center rounded-full border border-line/60 text-muted transition-colors before:absolute before:-inset-2 before:content-[''] hover:border-teal/50 hover:text-teal"
               >
                 <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden>
                   <path d="M17 3a2.8 2.8 0 1 1 4 4L7.5 20.5 2 22l1.5-5.5Z" />
@@ -566,8 +815,9 @@ export function ProfileScreen({
             </div>
           )}
           <p className="mt-0.5 font-mono text-[10px] uppercase tracking-[0.18em] text-muted">
-            {groups.length} group{groups.length === 1 ? '' : 's'}, {ratedTotal} rated,{' '}
-            {saved.length} saved
+            {groups.length} group{groups.length === 1 ? '' : 's'}
+            {ratedKnown && `, ${ratedTotal} rated`}
+            {savedKnown && `, ${saved.length} saved`}
           </p>
           {nameError && (
             <p role="alert" className="mt-1 text-[13px] leading-snug text-coral">
@@ -576,6 +826,16 @@ export function ProfileScreen({
           )}
         </div>
       </section>
+      {/* One row for the whole load, up where the counts are. Each section
+          that could not load also says so in its own place. */}
+      {loadFailed.length > 0 && (
+        <LoadFailed
+          message="Some of your profile could not load."
+          busy={loading}
+          onRetry={retryLoad}
+          className="mt-4 px-1"
+        />
+      )}
       </div>
 
       {/* ---- taste mode (settings) ---- */}
@@ -603,8 +863,16 @@ export function ProfileScreen({
               </button>
             ))}
           </div>
+          {/* Straight under the pills, beside the switch that failed. */}
+          {modeError && (
+            <p role="alert" className="mt-2 text-[13px] leading-snug text-coral">
+              {modeError}
+            </p>
+          )}
+          {/* A failed load used to read "Loading your mode." for good. */}
+          {partState('mode') === 'failed' && <LoadFailed onRetry={retryLoad} className="mt-1" />}
           <p className="mt-3 text-[13px] leading-snug text-muted">
-            {tasteMode ? TASTE_MODES[tasteMode].blurb : 'Loading your mode.'} This sets your solo
+            {tasteMode ? TASTE_MODES[tasteMode].blurb : partState('mode') === 'failed' ? '' : 'Loading your mode.'} This sets your solo
             rating card, which community number is yours, and the default for groups you create.
             Each group scores by its own mode.
           </p>
@@ -614,7 +882,7 @@ export function ProfileScreen({
 
       <div className={settingsOpen ? 'hidden' : 'contents'}>
       <nav aria-label="Profile shortcuts" className="mt-5 flex flex-wrap gap-2">
-        <button type="button" onClick={() => { setAddFriendsOpen(true); openProfileSection('profile-friends') }} className="min-h-11 rounded-full border border-teal/40 px-4 text-[13px] font-semibold text-teal">+ Add friends</button>
+        <button type="button" aria-expanded={addFriendsOpen} onClick={() => { setAddFriendsOpen(true); openProfileSection('profile-friends') }} className="min-h-11 rounded-full border border-teal/40 px-4 text-[13px] font-semibold text-teal">+ Add friends</button>
         <button type="button" aria-expanded={findGroupsOpen} onClick={() => { setFindGroupsOpen(true); openProfileSection('profile-groups') }} className="min-h-11 rounded-full border border-line px-4 text-[13px] font-semibold text-muted transition-colors hover:text-text">Find groups</button>
       </nav>
 
@@ -636,7 +904,13 @@ export function ProfileScreen({
         </button>
         {genresOpen && (
           <div id="genre-rubrics-content" className="mp-card mp-rise mt-3 rounded-[22px] p-4">
-            <GenreRubrics userId={userId} mode={tasteMode} />
+            {/* Without a mode GenreRubrics waits for one, and after a failed
+                load that wait never ended. Say so, with the way to retry. */}
+            {partState('mode') === 'failed' ? (
+              <LoadFailed onRetry={retryLoad} />
+            ) : (
+              <GenreRubrics userId={userId} mode={tasteMode} />
+            )}
           </div>
         )}
       </section>
@@ -649,7 +923,7 @@ export function ProfileScreen({
               <p className="text-[11px] font-semibold uppercase tracking-[0.2em] text-muted">Groups you can join</p>
               <button type="button" onClick={() => setFindGroupsOpen(false)} className="min-h-11 px-2 text-[13px] font-semibold text-muted transition-colors hover:text-text">Close</button>
             </div>
-            <OpenGroups userId={userId} joinedIds={groups.map((g) => g.id)} onJoined={async () => { await onGroupsChanged(); setFriends(await fetchMyFriends(userId)) }} />
+            <OpenGroups userId={userId} joinedIds={groups.map((g) => g.id)} onJoined={async () => { await onGroupsChanged(); await refreshFriends() }} />
           </div>
         )}
         <p className="mb-2.5 px-1 text-[11px] font-semibold uppercase tracking-[0.2em] text-muted">
@@ -700,6 +974,11 @@ export function ProfileScreen({
             <span className="text-[14px]">{groups.length ? 'Create another group' : 'Create your first group'}</span>
           </button>
         </div>
+        {visError && (
+          <p role="alert" className="mt-2 px-2 text-[13px] leading-snug text-coral">
+            {visError}
+          </p>
+        )}
         <p className="mt-2 px-2 text-[12px] leading-snug text-muted">
           Groups show on your profile when friends look you up. Flip any of them
           private with its chip.
@@ -726,7 +1005,8 @@ export function ProfileScreen({
             ))}
           </div>
         )}
-        {playlists.length === 0 && !newListOpen && (
+        {partState('playlists') === 'failed' && <LoadFailed onRetry={retryLoad} className="px-1" />}
+        {playlists.length === 0 && !newListOpen && partState('playlists') === 'ready' && (
           <p className="px-1 text-[13px] leading-snug text-muted">
             Build watchlists and themed shelves: rainy day comfort films, horror for
             October, films to argue about. Friends can browse them from your profile.
@@ -739,6 +1019,7 @@ export function ProfileScreen({
               autoFocus
               maxLength={80}
               placeholder="Playlist name…"
+              aria-label="Playlist name"
               value={newListName}
               onChange={(e) => setNewListName(e.target.value)}
               onKeyDown={(e) => e.key === 'Enter' && void handleCreatePlaylist()}
@@ -757,9 +1038,10 @@ export function ProfileScreen({
               onClick={() => {
                 setNewListOpen(false)
                 setNewListName('')
+                setListError(null)
               }}
               aria-label="Cancel"
-              className="shrink-0 rounded-full px-2 py-2 font-mono text-[10px] uppercase text-muted hover:text-text"
+              className="grid min-h-11 min-w-11 shrink-0 place-items-center rounded-full font-mono text-[10px] uppercase text-muted hover:text-text"
             >
               ✕
             </button>
@@ -773,13 +1055,20 @@ export function ProfileScreen({
             + New playlist
           </button>
         )}
+        {listError && (
+          <p role="alert" className="mt-2 px-1 text-[13px] leading-snug text-coral">
+            {listError}
+          </p>
+        )}
       </section>
 
       {/* ---- friends: everyone you share a group with ---- */}
       <section id="profile-friends" className="mp-rise mt-7 scroll-mt-5" style={{ animationDelay: '140ms' }}>
         <div className="mb-2.5 flex items-center justify-between gap-3 px-1">
           <h2 className="text-[11px] font-semibold uppercase tracking-[0.2em] text-muted">Friends <span className="ml-1 font-mono">{friends.length || ''}</span></h2>
-          <button type="button" aria-expanded={addFriendsOpen} aria-controls="profile-add-friends" onClick={() => setAddFriendsOpen((open) => !open)} className="min-h-11 rounded-full border border-teal/40 px-3 text-[13px] font-semibold text-teal">{addFriendsOpen ? 'Close' : '+ Add friends'}</button>
+          {/* The shortcut up top opens this panel. A second "+ Add friends"
+              here toggled it instead, so the header only closes it. */}
+          {addFriendsOpen && <button type="button" onClick={() => setAddFriendsOpen(false)} className="min-h-11 px-2 text-[13px] font-semibold text-muted transition-colors hover:text-text">Close</button>}
         </div>
         <p className="mb-3 px-1 text-[13px] text-muted">Your friends are the people you share a group with.</p>
         {addFriendsOpen && <div id="profile-add-friends" className="mp-card mp-rise mb-4 rounded-[22px] p-4">
@@ -788,11 +1077,11 @@ export function ProfileScreen({
             <select id="friend-destination" value={friendGroup.id} onChange={(e) => setFriendGroupId(e.target.value)} className={`mb-4 ${fieldClassSm}`}>
               {ownedGroups.map((g) => <option key={g.id} value={g.id}>{g.name}</option>)}
             </select>
-            <AddGroupMembers key={friendGroup.id} group={friendGroup} userId={userId} onAdded={() => { void fetchMyFriends(userId).then(setFriends).catch(() => {}); onNameChanged() }} />
+            <AddGroupMembers key={friendGroup.id} group={friendGroup} userId={userId} onAdded={() => { void refreshFriends().catch(() => {}); onNameChanged() }} />
           </> : <p className="text-[13px] leading-snug text-muted">{groups.length ? 'Only group owners can add people. Ask your group owner, or start a group of your own.' : 'Start a group, then add friends by their display name. They will appear here automatically.'}</p>}
           <button type="button" onClick={onCreateGroup} className="mt-3 min-h-11 w-full rounded-full border border-line px-3 text-[13px] font-semibold text-teal">{friendGroup ? 'Create a new group instead' : 'Create a group with friends'}</button>
         </div>}
-        {loading ? <p className="text-[13px] text-muted">Loading friends…</p> : friends.length === 0 ? (
+        {partState('friends') === 'loading' ? <p className="text-[13px] text-muted">Loading friends…</p> : partState('friends') === 'failed' ? <LoadFailed onRetry={retryLoad} className="px-1" /> : friends.length === 0 ? (
           <p className="px-1 text-[13px] leading-snug text-muted">
             No friends here yet. Choose Add friends to get a group together.
           </p>
@@ -829,46 +1118,15 @@ export function ProfileScreen({
         )}
       </section>
 
-      {/* ---- scored with groups (Home's "rated" count lands here: it covers
-           this shelf and the solo one below) ---- */}
-      <section id="profile-rated" className="mp-rise mt-7 scroll-mt-5" style={{ animationDelay: '160ms' }}>
-        <p className="mb-2.5 px-1 text-[11px] font-semibold uppercase tracking-[0.2em] text-muted">
-          Scored with your groups
-        </p>
-        {loading ? (
-          <p className="px-1 text-[13px] text-muted">Loading…</p>
-        ) : reviewed.length === 0 ? (
-          <p className="px-1 text-[13px] leading-snug text-muted">
-            Nothing yet. Score a title with a group and it shows up here.
-          </p>
-        ) : (
-          <PosterGrid items={reviewed} onOpenTitle={onOpenTitle} />
-        )}
-      </section>
-
-      {/* ---- rated solo (community) ---- */}
-      <section className="mp-rise mt-7" style={{ animationDelay: '220ms' }}>
-        <p className="mb-2.5 px-1 text-[11px] font-semibold uppercase tracking-[0.2em] text-muted">
-          Rated solo
-        </p>
-        {loading ? (
-          <p className="px-1 text-[13px] text-muted">Loading…</p>
-        ) : rated.length === 0 ? (
-          <p className="px-1 text-[13px] leading-snug text-muted">
-            Nothing rated yet. Open any title and rate it yourself to add to the community score.
-          </p>
-        ) : (
-          <PosterGrid items={rated} onOpenTitle={onOpenTitle} />
-        )}
-      </section>
-
-      {/* ---- saved list ---- */}
-      <section id="profile-saved" className="mp-rise mt-7 scroll-mt-5" style={{ animationDelay: '300ms' }}>
+      {/* ---- saved list: first of the shelves, it is the one opened weekly ---- */}
+      <section id="profile-saved" className="mp-rise mt-7 scroll-mt-5" style={{ animationDelay: '160ms' }}>
         <p className="mb-2.5 px-1 text-[11px] font-semibold uppercase tracking-[0.2em] text-muted">
           Saved
         </p>
-        {loading ? (
+        {partState('saved') === 'loading' ? (
           <p className="px-1 text-[13px] text-muted">Loading…</p>
+        ) : partState('saved') === 'failed' ? (
+          <LoadFailed onRetry={retryLoad} className="px-1" />
         ) : saved.length === 0 ? (
           <div className="flex items-center gap-3 px-1">
             <Sticker name="popcorn" className="h-16" />
@@ -877,12 +1135,49 @@ export function ProfileScreen({
             </p>
           </div>
         ) : (
-          <PosterGrid items={saved} onOpenTitle={onOpenTitle} />
+          <Shelf items={saved} onOpenTitle={onOpenTitle} />
+        )}
+      </section>
+
+      {/* ---- scored with groups (Home's "rated" count lands here: it covers
+           this shelf and the solo one below) ---- */}
+      <section id="profile-rated" className="mp-rise mt-7 scroll-mt-5" style={{ animationDelay: '220ms' }}>
+        <p className="mb-2.5 px-1 text-[11px] font-semibold uppercase tracking-[0.2em] text-muted">
+          Scored with your groups
+        </p>
+        {partState('reviewed') === 'loading' ? (
+          <p className="px-1 text-[13px] text-muted">Loading…</p>
+        ) : partState('reviewed') === 'failed' ? (
+          <LoadFailed onRetry={retryLoad} className="px-1" />
+        ) : reviewed.length === 0 ? (
+          <p className="px-1 text-[13px] leading-snug text-muted">
+            Nothing yet. Score a title with a group and it shows up here.
+          </p>
+        ) : (
+          <Shelf items={reviewed} onOpenTitle={onOpenTitle} />
+        )}
+      </section>
+
+      {/* ---- rated solo (community) ---- */}
+      <section className="mp-rise mt-7 scroll-mt-5" style={{ animationDelay: '300ms' }}>
+        <p className="mb-2.5 px-1 text-[11px] font-semibold uppercase tracking-[0.2em] text-muted">
+          Rated solo
+        </p>
+        {partState('rated') === 'loading' ? (
+          <p className="px-1 text-[13px] text-muted">Loading…</p>
+        ) : partState('rated') === 'failed' ? (
+          <LoadFailed onRetry={retryLoad} className="px-1" />
+        ) : rated.length === 0 ? (
+          <p className="px-1 text-[13px] leading-snug text-muted">
+            Nothing rated yet. Open any title and rate it yourself to add to the community score.
+          </p>
+        ) : (
+          <Shelf items={rated} onOpenTitle={onOpenTitle} />
         )}
       </section>
       </div>
 
-      {/* ---- account + data + sign out (settings) ---- */}
+      {/* ---- settings: account, privacy, your data, help, reports ---- */}
       {settingsOpen && (
       <div className="order-[-1]">
       <section className="mp-rise mt-8" style={{ animationDelay: '340ms' }}>
@@ -900,11 +1195,13 @@ export function ProfileScreen({
               <button
                 type="button"
                 onClick={() => {
+                  // A send still in flight must not reopen this at the code step.
+                  emailAttempt.current += 1
                   setEmailStage(emailStage === 'closed' ? 'input' : 'closed')
                   setEmailError(null)
                   setEmailNotice(null)
                 }}
-                className="shrink-0 rounded-full border border-line px-3 py-1.5 text-[12px] font-semibold text-muted transition-colors hover:border-teal/50 hover:text-text"
+                className="min-h-11 shrink-0 rounded-full border border-line px-3 text-[12px] font-semibold text-muted transition-colors hover:border-teal/50 hover:text-text"
               >
                 {emailStage === 'closed' ? 'Change' : 'Cancel'}
               </button>
@@ -914,6 +1211,7 @@ export function ProfileScreen({
                 <input
                   type="email"
                   placeholder="New email"
+                  aria-label="New email"
                   autoComplete="email"
                   value={newEmail}
                   disabled={emailBusy || emailStage === 'verify'}
@@ -926,6 +1224,7 @@ export function ProfileScreen({
                     inputMode="numeric"
                     maxLength={6}
                     placeholder="6-digit code from the new address"
+                    aria-label="6-digit code from the new address"
                     autoComplete="one-time-code"
                     value={emailCode}
                     disabled={emailBusy}
@@ -939,7 +1238,7 @@ export function ProfileScreen({
                   onClick={() =>
                     void (emailStage === 'input' ? handleSendEmailCode() : handleConfirmEmail())
                   }
-                  className="rounded-full border border-teal/40 bg-teal/10 py-2 text-[12px] font-semibold text-teal transition-colors hover:bg-teal/20 disabled:opacity-50"
+                  className="min-h-11 rounded-full border border-teal/40 bg-teal/10 py-2 text-[12px] font-semibold text-teal transition-colors hover:bg-teal/20 disabled:opacity-50"
                 >
                   {emailBusy
                     ? 'One sec…'
@@ -950,7 +1249,7 @@ export function ProfileScreen({
               </div>
             )}
             {emailNotice && !emailError && (
-              <p className="mt-2 text-[12px] leading-snug text-teal">{emailNotice}</p>
+              <p role="status" className="mt-2 text-[12px] leading-snug text-teal">{emailNotice}</p>
             )}
             {emailError && (
               <p role="alert" className="mt-2 text-[12px] leading-snug text-coral">
@@ -969,29 +1268,51 @@ export function ProfileScreen({
               <button
                 type="button"
                 onClick={() => {
+                  // Closing also cancels a code request still in flight, and
+                  // the next open starts again from the current password.
+                  pwAttempt.current += 1
                   setPwOpen(!pwOpen)
+                  setPwCodeSent(false)
+                  setPwCode('')
                   setPwError(null)
                   setPwNotice(null)
                 }}
-                className="shrink-0 rounded-full border border-line px-3 py-1.5 text-[12px] font-semibold text-muted transition-colors hover:border-teal/50 hover:text-text"
+                className="min-h-11 shrink-0 rounded-full border border-line px-3 text-[12px] font-semibold text-muted transition-colors hover:border-teal/50 hover:text-text"
               >
                 {pwOpen ? 'Cancel' : 'Change'}
               </button>
             </div>
             {pwOpen && (
               <div className="mt-2.5 flex flex-col gap-2">
-                <input
-                  type="password"
-                  placeholder="Current password"
-                  autoComplete="current-password"
-                  value={pwCurrent}
-                  disabled={pwBusy}
-                  onChange={(e) => setPwCurrent(e.target.value)}
-                  className={`${fieldClassSm} w-full`}
-                />
+                {pwCodeSent ? (
+                  <input
+                    type="text"
+                    inputMode="numeric"
+                    maxLength={6}
+                    placeholder="6-digit code"
+                    aria-label="Your reset code"
+                    autoComplete="one-time-code"
+                    value={pwCode}
+                    disabled={pwBusy}
+                    onChange={(e) => setPwCode(e.target.value.replace(/\D/g, ''))}
+                    className={`${fieldClassSm} w-full text-center font-mono tracking-[0.3em]`}
+                  />
+                ) : (
+                  <input
+                    type="password"
+                    placeholder="Current password"
+                    aria-label="Current password"
+                    autoComplete="current-password"
+                    value={pwCurrent}
+                    disabled={pwBusy}
+                    onChange={(e) => setPwCurrent(e.target.value)}
+                    className={`${fieldClassSm} w-full`}
+                  />
+                )}
                 <input
                   type="password"
                   placeholder="New password (8+ characters)"
+                  aria-label="New password"
                   autoComplete="new-password"
                   value={pwNew}
                   disabled={pwBusy}
@@ -1000,16 +1321,35 @@ export function ProfileScreen({
                 />
                 <button
                   type="button"
-                  disabled={pwBusy || pwCurrent.length === 0 || pwNew.length < 8}
+                  disabled={
+                    pwBusy ||
+                    pwSending ||
+                    pwNew.length < 8 ||
+                    (pwCodeSent ? pwCode.length < 6 : pwCurrent.length === 0)
+                  }
                   onClick={() => void handleChangePassword()}
-                  className="rounded-full border border-teal/40 bg-teal/10 py-2 text-[12px] font-semibold text-teal transition-colors hover:bg-teal/20 disabled:opacity-50"
+                  className="min-h-11 rounded-full border border-teal/40 bg-teal/10 py-2 text-[12px] font-semibold text-teal transition-colors hover:bg-teal/20 disabled:opacity-50"
                 >
-                  {pwBusy ? 'Updating…' : 'Update password'}
+                  {pwBusy ? 'Updating…' : pwCodeSent ? 'Set new password' : 'Update password'}
+                </button>
+                {/* An account made with an email code has no current password
+                    to type, so the form above was a dead end for it. */}
+                <button
+                  type="button"
+                  disabled={pwBusy || pwSending}
+                  onClick={() => void handleSendPasswordCode()}
+                  className="min-h-11 text-[12px] font-semibold text-muted transition-colors hover:text-text disabled:opacity-50"
+                >
+                  {pwSending
+                    ? 'Sending…'
+                    : pwCodeSent
+                      ? 'Resend email'
+                      : 'No password yet, or forgot it? Email me a code'}
                 </button>
               </div>
             )}
             {pwNotice && !pwError && (
-              <p className="mt-2 text-[12px] leading-snug text-teal">{pwNotice}</p>
+              <p role="status" className="mt-2 text-[12px] leading-snug text-teal">{pwNotice}</p>
             )}
             {pwError && (
               <p role="alert" className="mt-2 text-[12px] leading-snug text-coral">
@@ -1018,75 +1358,60 @@ export function ProfileScreen({
             )}
           </div>
         </div>
-      </section>
 
-      {/* ---- your data ---- */}
-      <section className="mp-rise mt-8" style={{ animationDelay: '360ms' }}>
-        <p className="mb-2.5 px-1 text-[11px] font-semibold uppercase tracking-[0.2em] text-muted">
-          Your data
-        </p>
-        <button
-          type="button"
-          disabled={exportState === 'busy'}
-          onClick={() => void handleExport()}
-          className={`flex w-full items-center justify-center gap-2 rounded-full border py-2.5 text-[13px] font-semibold transition-colors disabled:opacity-60 ${
-            exportState === 'copied'
-              ? 'border-teal/40 bg-teal/10 text-teal'
-              : exportState === 'failed'
-                ? 'border-coral/40 text-coral'
-                : 'border-line text-muted hover:border-teal/50 hover:text-text'
-          }`}
-        >
-          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden>
-            <path d="M12 3v12" />
-            <path d="m7 10 5 5 5-5" />
-            <path d="M5 21h14" />
-          </svg>
-          {exportState === 'busy'
-            ? 'Gathering…'
-            : exportState === 'copied'
-              ? 'Copied to clipboard ✓'
-              : exportState === 'failed'
-                ? 'Could not copy, try again'
-                : 'Export my ratings (JSON)'}
-        </button>
-        <p className="mt-2 px-2 text-[12px] leading-snug text-muted">
-          Copies your solo ratings, saved titles, group scorecards, one-liners, takes,
-          playlists, and rubric presets as JSON. Your history is yours.
-        </p>
-
-        {/* published support contact (App Review guideline 1.2) */}
-        <p className="mt-4 px-2 text-center text-[12px] leading-snug text-muted">
-          Questions, reports, or feedback:{' '}
-          <a
-            href="mailto:support@mashpotato.app?subject=Mash%20Potato%20support"
-            className="text-teal"
-          >
-            support@mashpotato.app
-          </a>
-        </p>
-
-        {/* Almost nobody sees this. The queue reads other people's reported
-            content, so the server refuses everyone else regardless — this is
-            just the door. */}
-        {amModerator && (
+        {/* Sign out sits with the account and takes two steps. It used to be
+            one tap, 8px under a look-alike button, and a failed one said
+            nothing. It stays outside the card above: a framed confirm inside
+            a card is a card in a card. */}
+        {signOutOpen ? (
+          <div className="mt-3 rounded-2xl border border-coral/40 bg-coral/5 p-4">
+            <p className="text-[13px] font-semibold leading-snug">Sign out of this device?</p>
+            <div className="mt-3 flex gap-2">
+              <button
+                type="button"
+                disabled={signOutBusy}
+                onClick={() => {
+                  setSignOutOpen(false)
+                  setSignOutError(null)
+                }}
+                className="min-h-11 flex-1 rounded-full border border-line text-[12px] font-semibold text-muted transition-colors hover:text-text disabled:opacity-40"
+              >
+                Stay
+              </button>
+              <button
+                type="button"
+                disabled={signOutBusy}
+                onClick={() => void handleSignOut()}
+                className="min-h-11 flex-1 rounded-full bg-coral text-[12px] font-semibold text-bg transition-opacity disabled:opacity-40"
+              >
+                {signOutBusy ? 'Signing out…' : 'Sign out'}
+              </button>
+            </div>
+          </div>
+        ) : (
           <button
             type="button"
-            onClick={onOpenModeration}
-            className="mp-card mt-5 flex w-full items-center justify-between gap-3 rounded-[22px] px-4 py-3.5 text-left"
+            onClick={() => {
+              setSignOutError(null)
+              setSignOutOpen(true)
+            }}
+            className="mt-3 min-h-11 w-full rounded-full border border-line py-2.5 text-[13px] font-semibold text-muted transition-colors hover:border-coral/40 hover:text-coral"
           >
-            <span className="min-w-0">
-              <span className="block text-[14px] font-medium">Reports</span>
-              <span className="block text-[12px] text-muted">
-                Reported comments and messages, and what was done about them
-              </span>
-            </span>
-            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" className="shrink-0 text-muted" aria-hidden>
-              <path d="m9 18 6-6-6-6" />
-            </svg>
+            Sign out
           </button>
         )}
+        {signOutError && (
+          <p role="alert" className="mt-2 px-2 text-[12px] leading-snug text-coral">
+            {signOutError}
+          </p>
+        )}
+      </section>
 
+      {/* ---- privacy: who sees your ratings, who you follow, who you blocked ---- */}
+      <section className="mp-rise mt-8" style={{ animationDelay: '350ms' }}>
+        <p className="mb-2.5 px-1 text-[11px] font-semibold uppercase tracking-[0.2em] text-muted">
+          Privacy
+        </p>
         {/* Follows: sharing your ratings is opt-in (20261002140000). */}
         <FollowSettings onOpenUser={onOpenUser} />
 
@@ -1098,11 +1423,21 @@ export function ProfileScreen({
             Blocked people
           </p>
           {blocks === undefined ? (
-            <p className="px-1 text-[13px] text-muted">Loading…</p>
+            blocksFailed ? (
+              <LoadFailed
+                onRetry={() => {
+                  setBlocksFailed(false)
+                  loadBlocks()
+                }}
+                className="px-1"
+              />
+            ) : (
+              <p className="px-1 text-[13px] text-muted">Loading…</p>
+            )
           ) : blocks.length === 0 ? (
             <p className="px-1 text-[13px] leading-snug text-muted">
-              You have not blocked anyone. Blocking stops their messages and
-              hides you from each other.
+              You have not blocked anyone. A block stops their direct messages and hides
+              their messages from you in group chats.
             </p>
           ) : (
             <div className="mp-card divide-y divide-line/50 overflow-hidden rounded-[22px]">
@@ -1121,7 +1456,7 @@ export function ProfileScreen({
                     type="button"
                     disabled={unblockBusyId === b.userId}
                     onClick={() => void handleUnblock(b.userId)}
-                    className="shrink-0 rounded-full border border-line px-3 py-1.5 text-[12px] font-semibold text-muted transition-colors hover:border-teal/50 hover:text-text disabled:opacity-50"
+                    className="min-h-11 shrink-0 rounded-full border border-line px-3 text-[12px] font-semibold text-muted transition-colors hover:border-teal/50 hover:text-text disabled:opacity-50"
                   >
                     {unblockBusyId === b.userId ? 'Unblocking…' : 'Unblock'}
                   </button>
@@ -1129,9 +1464,68 @@ export function ProfileScreen({
               ))}
             </div>
           )}
+          {blockError && (
+            <p role="alert" className="mt-2 px-1 text-[13px] leading-snug text-coral">
+              {blockError}
+            </p>
+          )}
         </div>
+      </section>
 
-        <button type="button" onClick={onRestartSetup} className="mt-5 min-h-11 w-full rounded-full border border-gold/40 px-4 text-[13px] font-semibold text-gold">
+      {/* ---- your data ---- */}
+      <section className="mp-rise mt-8" style={{ animationDelay: '360ms' }}>
+        <p className="mb-2.5 px-1 text-[11px] font-semibold uppercase tracking-[0.2em] text-muted">
+          Your data
+        </p>
+        {/* It copies, so it says Copy and wears the copy glyph. It used to
+            read "Export" under a download arrow. */}
+        <button
+          type="button"
+          disabled={exportState === 'busy'}
+          onClick={() => void handleExport()}
+          className="flex min-h-11 w-full items-center justify-center gap-2 rounded-full border border-line py-2.5 text-[13px] font-semibold text-muted transition-colors hover:border-teal/50 hover:text-text disabled:opacity-60"
+        >
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden>
+            <rect x="9" y="9" width="11" height="11" rx="2" />
+            <path d="M5 15V6a2 2 0 0 1 2-2h9" />
+          </svg>
+          {exportState === 'busy' ? 'Gathering…' : 'Copy my data as JSON'}
+        </button>
+        {exportState === 'copied' && (
+          <p role="status" className="mt-2 px-2 text-[12px] leading-snug text-teal">
+            Copied to clipboard.
+          </p>
+        )}
+        {(exportState === 'gatherFailed' || exportState === 'copyFailed') && (
+          <p role="alert" className="mt-2 px-2 text-[12px] leading-snug text-coral">
+            {exportState === 'gatherFailed'
+              ? 'Could not gather your data. Try again.'
+              : 'Could not copy. Try again.'}
+          </p>
+        )}
+        <p className="mt-2 px-2 text-[12px] leading-snug text-muted">
+          Copies your solo ratings, saved titles, group scorecards, one-liners, takes,
+          playlists, and rubric presets as JSON. Your history is yours.
+        </p>
+
+        {/* published support contact (App Review guideline 1.2) */}
+        <p className="mt-4 px-2 text-center text-[12px] leading-snug text-muted">
+          Questions, reports, or feedback:{' '}
+          <a
+            href="mailto:support@mashpotato.app?subject=Mash%20Potato%20support"
+            className="text-teal"
+          >
+            support@mashpotato.app
+          </a>
+        </p>
+      </section>
+
+      {/* ---- help: the two walkthroughs ---- */}
+      <section className="mp-rise mt-8" style={{ animationDelay: '370ms' }}>
+        <p className="mb-2.5 px-1 text-[11px] font-semibold uppercase tracking-[0.2em] text-muted">
+          Help
+        </p>
+        <button type="button" onClick={onRestartSetup} className="min-h-11 w-full rounded-full border border-gold/40 px-4 text-[13px] font-semibold text-gold">
           Walk through rubric and group setup
         </button>
         <button
@@ -1141,91 +1535,112 @@ export function ProfileScreen({
         >
           Show me around the tabs
         </button>
+      </section>
 
+      {/* Almost nobody sees this. The queue reads other people's reported
+          content, so the server refuses everyone else regardless. This is
+          just the door. */}
+      {amModerator && (
+      <section className="mp-rise mt-8" style={{ animationDelay: '380ms' }}>
+        <p className="mb-2.5 px-1 text-[11px] font-semibold uppercase tracking-[0.2em] text-muted">
+          Reports
+        </p>
         <button
           type="button"
-          onClick={() => void signOutWithPushCleanup()}
-          className="mt-2 w-full rounded-full border border-line py-2.5 text-[13px] font-semibold text-muted transition-colors hover:border-coral/40 hover:text-coral"
+          onClick={onOpenModeration}
+          className="mp-card flex w-full items-center justify-between gap-3 rounded-[22px] px-4 py-3.5 text-left"
         >
-          Sign out
+          <span className="min-w-0">
+            <span className="block text-[14px] font-medium">Report queue</span>
+            <span className="block text-[12px] text-muted">
+              Reported comments and messages, and what was done about them
+            </span>
+          </span>
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" className="shrink-0 text-muted" aria-hidden>
+            <path d="m9 18 6-6-6-6" />
+          </svg>
         </button>
       </section>
+      )}
       </div>
       )}
 
       {/* The avatar picker is opened from the identity block, so it lives at
-          the root, outside the settings cluster that would otherwise gate it. */}
+          the root, outside the settings cluster that would otherwise gate it.
+          It goes through Sheet like every other sheet: the hand-rolled overlay
+          had no focus handling, no Escape or Android back, and let the page
+          behind it scroll. */}
       {pickerOpen && (
-          <div
-            className="fixed inset-0 z-50 flex items-end justify-center bg-bg/70 backdrop-blur-sm"
-            onClick={() => setPickerOpen(false)}
-          >
-            <div
-              role="dialog"
-              aria-label="Pick your avatar"
-              className="mp-card relative max-h-[80dvh] w-full max-w-[480px] overflow-y-auto rounded-t-[26px] px-6 pb-safe pt-6"
-              onClick={(e) => e.stopPropagation()}
-            >
+        <Sheet label="Pick your avatar" onClose={() => setPickerOpen(false)}>
+          <div className="flex items-start justify-between gap-3">
+            <div className="min-w-0">
               <h2 className="font-display text-[22px] font-semibold leading-tight">
                 Pick your look
               </h2>
               <p className="mt-1 text-[13px] leading-snug text-muted">
                 Original portraits from the movies, not from any movie.
               </p>
-              {/* The only way out used to be a narrow strip of backdrop above
-                  an 80dvh sheet. Every other sheet has a close control. */}
-              <button
-                type="button"
-                onClick={() => setPickerOpen(false)}
-                aria-label="Close"
-                className="absolute right-5 top-5 grid h-9 w-9 place-items-center rounded-full border border-line text-muted transition-colors hover:text-text active:bg-surface-2"
-              >
-                <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" aria-hidden>
-                  <path d="M6 6l12 12M18 6 6 18" />
-                </svg>
-              </button>
-              {/* dense grid: every option visible without scrolling the sheet */}
-              <div className="mt-4 grid grid-cols-5 gap-1.5">
-                <button
-                  type="button"
-                  disabled={avatarBusy}
-                  onClick={() => void handlePickAvatar(null)}
-                  aria-label="Your initial"
-                  className={`flex flex-col items-center gap-1 rounded-xl p-1.5 transition-colors ${
-                    avatarKey === null ? 'bg-teal/10 ring-1 ring-teal/50' : 'hover:bg-surface-2'
-                  }`}
-                >
-                  <Avatar
-                    avatarKey={null}
-                    displayName={shownName}
-                    color={colorForUser(userId)}
-                    size={44}
-                  />
-                  <span className="font-mono text-[8px] uppercase tracking-wide text-muted">
-                    Initial
-                  </span>
-                </button>
-                {AVATAR_CATALOG.map((a) => (
-                  <button
-                    key={a.key}
-                    type="button"
-                    disabled={avatarBusy}
-                    onClick={() => void handlePickAvatar(a.key)}
-                    aria-label={a.label}
-                    className={`flex flex-col items-center gap-1 rounded-xl p-1.5 transition-colors ${
-                      avatarKey === a.key ? 'bg-teal/10 ring-1 ring-teal/50' : 'hover:bg-surface-2'
-                    }`}
-                  >
-                    <Avatar avatarKey={a.key} displayName={a.label} color="#000" size={44} />
-                    <span className="w-full truncate text-center font-mono text-[8px] uppercase tracking-wide text-muted">
-                      {a.label.replace('The ', '')}
-                    </span>
-                  </button>
-                ))}
-              </div>
             </div>
+            <button
+              type="button"
+              data-sheet-close
+              aria-label="Close"
+              className="grid min-h-11 min-w-11 shrink-0 place-items-center rounded-full border border-line text-muted transition-colors hover:text-text active:bg-surface-2"
+            >
+              <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" aria-hidden>
+                <path d="M6 6l12 12M18 6 6 18" />
+              </svg>
+            </button>
           </div>
-        )}
+          {avatarError && (
+            <p role="alert" className="mt-3 text-[13px] leading-snug text-coral">
+              {avatarError}
+            </p>
+          )}
+          {/* dense grid: every option visible without scrolling the sheet */}
+          <div className="mt-4 grid grid-cols-5 gap-1.5">
+            <button
+              type="button"
+              disabled={avatarBusy}
+              onClick={() => void handlePickAvatar(null)}
+              aria-label="Your initial"
+              className={`flex flex-col items-center gap-1 rounded-xl p-1.5 transition-colors ${
+                // an avatar that failed to load is unknown, not "the initial"
+                avatarKey === null && partState('avatar') !== 'failed'
+                  ? 'bg-teal/10 ring-1 ring-teal/50'
+                  : 'hover:bg-surface-2'
+              }`}
+            >
+              <Avatar
+                avatarKey={null}
+                displayName={shownName}
+                color={colorForUser(userId)}
+                size={44}
+              />
+              <span className="font-mono text-[8px] uppercase tracking-wide text-muted">
+                Initial
+              </span>
+            </button>
+            {AVATAR_CATALOG.map((a) => (
+              <button
+                key={a.key}
+                type="button"
+                disabled={avatarBusy}
+                onClick={() => void handlePickAvatar(a.key)}
+                aria-label={a.label}
+                className={`flex flex-col items-center gap-1 rounded-xl p-1.5 transition-colors ${
+                  avatarKey === a.key ? 'bg-teal/10 ring-1 ring-teal/50' : 'hover:bg-surface-2'
+                }`}
+              >
+                <Avatar avatarKey={a.key} displayName={a.label} color="#000" size={44} />
+                <span className="w-full truncate text-center font-mono text-[8px] uppercase tracking-wide text-muted">
+                  {a.label.replace('The ', '')}
+                </span>
+              </button>
+            ))}
+          </div>
+        </Sheet>
+      )}
 
       {/* ---- danger zone: account deletion (App Review 5.1.1(v)) ---- */}
       {settingsOpen && (
@@ -1247,6 +1662,12 @@ export function ProfileScreen({
             <input
               type="text"
               placeholder='Type "DELETE" to confirm'
+              aria-label="Type DELETE to confirm"
+              // iOS capitalises only the first letter of a field, so "Delete"
+              // never matched and the button stayed off with no hint why.
+              autoCapitalize="characters"
+              autoCorrect="off"
+              spellCheck={false}
               value={dangerText}
               disabled={dangerBusy}
               onChange={(e) => setDangerText(e.target.value)}

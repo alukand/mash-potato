@@ -66,10 +66,25 @@ export function RewardsScreen({ userId, onBack }: { userId: string; onBack: () =
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [now, setNow] = useState(() => Date.now())
+  // The store keeps quiet when a read fails (tokens must never break the
+  // screen they sit on), so here "the read is over and there is still
+  // nothing" is the only sign of one. Only a read made with the flag on
+  // counts: off, the store reads nothing at all.
+  const [settled, setSettled] = useState(false)
+  /** Bumped by "Try again" to read the tokens once more. */
+  const [tries, setTries] = useState(0)
 
   useEffect(() => {
-    void refreshRewards(userId)
-  }, [userId])
+    let stale = false
+    setSettled(false)
+    const done = () => {
+      if (!stale && rewardsOn) setSettled(true)
+    }
+    void refreshRewards(userId).then(done, done)
+    return () => {
+      stale = true
+    }
+  }, [userId, rewardsOn, tries])
 
   // the countdown to the next daily token stays honest while you look at it
   useEffect(() => {
@@ -95,7 +110,7 @@ export function RewardsScreen({ userId, onBack }: { userId: string; onBack: () =
         <button
           type="button"
           onClick={onBack}
-          className="grid h-9 w-9 shrink-0 place-items-center rounded-full border border-line/60 text-text transition-colors hover:text-teal"
+          className="grid h-11 w-11 shrink-0 place-items-center rounded-full border border-line/60 text-text transition-colors hover:text-teal"
           aria-label="Back"
         >
           <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden>
@@ -113,6 +128,19 @@ export function RewardsScreen({ userId, onBack }: { userId: string; onBack: () =
           <p className="px-1 text-[14px] leading-relaxed text-muted">
             Tokens aren’t available right now. Anything you’ve earned is still yours.
           </p>
+        ) : rewardsOn && settled ? (
+          <div className="px-1">
+            <p role="alert" className="text-[14px] leading-relaxed text-coral">
+              Could not load your tokens.
+            </p>
+            <button
+              type="button"
+              onClick={() => setTries((n) => n + 1)}
+              className="mt-3 min-h-11 rounded-full border border-line/60 px-4 text-[13px] font-semibold text-muted transition-colors hover:text-text"
+            >
+              Try again
+            </button>
+          </div>
         ) : (
           <p className="px-1 font-mono text-[11px] text-muted">counting…</p>
         ))}

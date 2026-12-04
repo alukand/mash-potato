@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import {
   fetchBrowse,
   fetchDiscover,
@@ -238,6 +238,12 @@ interface DiscoverMemo {
   shelves: Map<string, { at: number; items: TmdbResult[] }>
   /** The "Because you rated" seeds (your own latest ratings); null = not read yet. */
   seeds: RecSeed[] | null
+  /** The filter panel and its longer service list, open or shut: they are
+   *  most of a screen of height, so Back needs them as they were. */
+  showFilters: boolean
+  moreServices: boolean
+  /** When Discover was last left. A visit long after starts clean. */
+  leftAt: number | null
 }
 
 interface RecSeed {
@@ -263,14 +269,22 @@ const emptyMemo = (owner: string): DiscoverMemo => ({
   discovery: null,
   shelves: new Map(),
   seeds: null,
+  showFilters: false,
+  moreServices: false,
+  leftAt: null,
 })
 
 let discoverMemo = emptyMemo('anon')
 
-/** The memo for whoever is browsing; another account starts from nothing. */
+/**
+ * The memo for whoever is browsing. Another account starts from nothing, and
+ * so does a visit long after the last one: a search left behind this morning
+ * is not where Discover should open tonight.
+ */
 function memoFor(userId: string | null): DiscoverMemo {
   const owner = userId ?? 'anon'
-  if (discoverMemo.owner !== owner) discoverMemo = emptyMemo(owner)
+  const stale = discoverMemo.leftAt !== null && !fresh(discoverMemo.leftAt)
+  if (discoverMemo.owner !== owner || stale) discoverMemo = emptyMemo(owner)
   return discoverMemo
 }
 
@@ -387,8 +401,16 @@ function LazyShelf({
 // and the shelves. Every result opens that title's detail page.
 export function DiscoverScreen({ userId, onOpenTitle }: DiscoverScreenProps) {
   // What the last visit left behind (the memo above); a different account,
-  // or signing out, starts from nothing.
-  const memo = memoFor(userId)
+  // or signing out, starts from nothing. Read once per account, at mount: its
+  // age is judged when you arrive, not while you are here.
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  const memo = useMemo(() => memoFor(userId), [userId])
+  useEffect(
+    () => () => {
+      memo.leftAt = Date.now()
+    },
+    [memo],
+  )
   const [query, setQuery] = useState(memo.query)
   // The type filter persists: coming back lands where you were browsing.
   const [typeFilter, setTypeFilterState] = useState<TypeFilter>(() => {
@@ -428,7 +450,7 @@ export function DiscoverScreen({ userId, onOpenTitle }: DiscoverScreenProps) {
   }
   // The region's services: null until in, [] when tmdb-search has no list.
   const [services, setServices] = useState<StreamingService[] | null>(memo.services)
-  const [moreServices, setMoreServices] = useState(false)
+  const [moreServices, setMoreServices] = useState(memo.moreServices)
   const streaming = streamingFilterOf(streamingPrefs, services)
   const streamKey = streamingKey(streaming)
   const picked = streamingPrefs[streamingPrefs.mode]
@@ -453,7 +475,7 @@ export function DiscoverScreen({ userId, onOpenTitle }: DiscoverScreenProps) {
   } = useTmdbSearch(query, typeFilter, true, streaming, searchCap, searchSeed)
 
   // filters
-  const [showFilters, setShowFilters] = useState(false)
+  const [showFilters, setShowFilters] = useState(memo.showFilters)
   const [genres, setGenres] = useState<TmdbGenre[]>([])
   const [selectedGenreIds, setSelectedGenreIds] = useState<number[]>(memo.genreIds)
   const [personQuery, setPersonQuery] = useState('')
@@ -492,7 +514,9 @@ export function DiscoverScreen({ userId, onOpenTitle }: DiscoverScreenProps) {
     memo.genreIds = selectedGenreIds
     memo.person = selectedPerson
     memo.year = year
-  }, [memo, query, selectedGenreIds, selectedPerson, year])
+    memo.showFilters = showFilters
+    memo.moreServices = moreServices
+  }, [memo, query, selectedGenreIds, selectedPerson, year, showFilters, moreServices])
   useEffect(() => {
     if (searchSettled && memo.search?.results !== results) {
       memo.search = { key: searchKey, results, at: Date.now() }

@@ -289,7 +289,14 @@ export async function updateMyPassword(newPassword: string) {
 /** Re-checks the current password before sensitive changes. */
 export async function verifyCurrentPassword(email: string, password: string) {
   const { error } = await supabase.auth.signInWithPassword({ email, password })
-  if (error) throw new Error('Current password is incorrect')
+  if (!error) return
+  // Only a refused password is the user's mistake. A dropped connection or a
+  // rate limit is not, and must not be reported as one.
+  const wrong =
+    error.code === 'invalid_credentials' || /invalid login credentials/i.test(error.message)
+  throw new Error(
+    wrong ? 'Current password is incorrect' : 'Could not check your password. Try again.',
+  )
 }
 
 export async function requestEmailChange(newEmail: string) {
@@ -456,6 +463,8 @@ export async function fetchMembers(groupId: string): Promise<MemberInfo[]> {
 export interface UserSearchResult {
   userId: string
   displayName: string
+  /** Their picked portrait: two people can share a display name. */
+  avatarKey: string | null
 }
 
 /**
@@ -473,14 +482,14 @@ export async function searchProfiles(
   const pattern = `%${q.replace(/[%_\\]/g, '\\$&')}%`
   const { data, error } = await supabase
     .from('profiles')
-    .select('id, display_name')
+    .select('id, display_name, avatar_key')
     .ilike('display_name', pattern)
     .limit(12)
   if (error) throw new Error(error.message)
   const excluded = new Set(exclude)
   return (data ?? [])
     .filter((r) => !excluded.has(r.id))
-    .map((r) => ({ userId: r.id, displayName: r.display_name }))
+    .map((r) => ({ userId: r.id, displayName: r.display_name, avatarKey: r.avatar_key }))
 }
 
 /** Add a member to a group (owner-only by RLS). No-op if already a member. */
@@ -992,9 +1001,18 @@ export async function fetchWatchProviders(
     body: { op: 'providers', tmdbId, mediaType, region: watchRegion() },
   })
   if (error) throw new Error(error.message)
-  const providers = ((data as { providers: WatchProviders | null }).providers ?? null) as
+  const raw = ((data as { providers: WatchProviders | null }).providers ?? null) as
     | WatchProviders
     | null
+  // One logo per service: the lists are keyed by name on screen.
+  const once = (list: WatchProvider[] | undefined) =>
+    (list ?? []).filter((p, i, all) => all.findIndex((q) => q.name === p.name) === i)
+  const providers = raw && {
+    ...raw,
+    stream: once(raw.stream),
+    rent: once(raw.rent),
+    buy: once(raw.buy),
+  }
   providersCache.set(key, providers)
   return providers
 }
@@ -2719,6 +2737,8 @@ export interface GroupPollInfo {
   status: 'open' | 'closed'
   createdBy: string | null
   winnerOptionId: string | null
+  /** When the owner closed it; null while it is open. */
+  closedAt: string | null
   options: PollOptionInfo[]
   myOptionId: string | null
 }
@@ -2733,7 +2753,7 @@ export async function fetchGroupPoll(
     .select(
       // FK hint: the winner FK is a second path between polls and options,
       // so the embed must name the poll_id relationship explicitly.
-      'id, group_id, status, created_by, winner_option_id, poll_options!poll_options_poll_id_fkey(id, title_id, sort, titles(tmdb_id, media_type, name, year, poster_path)), poll_votes(option_id, member_id)',
+      'id, group_id, status, created_by, winner_option_id, closed_at, poll_options!poll_options_poll_id_fkey(id, title_id, sort, titles(tmdb_id, media_type, name, year, poster_path)), poll_votes(option_id, member_id)',
     )
     .eq('group_id', groupId)
     .order('created_at', { ascending: false })
@@ -2755,6 +2775,7 @@ export async function fetchGroupPoll(
     status: data.status === 'closed' ? 'closed' : 'open',
     createdBy: data.created_by,
     winnerOptionId: data.winner_option_id,
+    closedAt: data.closed_at,
     myOptionId: votes.find((v) => v.member_id === userId)?.option_id ?? null,
     options: rawOptions
       .filter((o) => o.titles)

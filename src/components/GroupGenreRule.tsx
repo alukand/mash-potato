@@ -28,10 +28,19 @@ export function GroupGenreRule({
     setRule(next)
     try {
       await setGroupGenreRule(group.id, next)
-      await onChanged()
     } catch (err) {
       setRule(prev)
       setError(err instanceof Error ? err.message : 'Could not change that.')
+      setBusy(false)
+      return
+    }
+    // The write stood, so the refresh is on its own: if it fails, the other
+    // screens are a step behind until the next one. It must never put the
+    // choice back or report a save that did not fail.
+    try {
+      await onChanged()
+    } catch {
+      // Quiet on purpose, see above.
     } finally {
       setBusy(false)
     }
@@ -39,15 +48,15 @@ export function GroupGenreRule({
 
   return (
     <div className="mt-4 border-t border-line/50 pt-4">
-      <p className="text-[13px] font-semibold">Which genre picks the rubric</p>
+      <p className="text-[13px] font-semibold">Which genre a round is scored as</p>
       <p className="mt-1 text-[12px] leading-snug text-muted">
         {group.tasteMode === 'casual'
           ? 'Every genre has its own standard card (a horror night adds Fear Factor).'
           : 'Every genre has its own rubric, and each member can make their own for it.'}{' '}
-        Most titles have more than one genre; this decides which one a round is scored as.
+        Most titles have more than one genre.
       </p>
-      {isOwner ? (
-        <div role="radiogroup" aria-label="Which genre picks the rubric" className="mt-2.5 flex gap-2">
+      {isOwner && (
+        <div role="radiogroup" aria-label="Which genre a round is scored as" className="mt-2.5 flex gap-2">
           {(['first', 'order'] as const).map((value) => (
             <button
               key={value}
@@ -60,20 +69,21 @@ export function GroupGenreRule({
                 rule === value ? 'border-teal/50 bg-teal/10 text-teal' : 'border-line text-muted hover:text-text active:bg-surface-2'
               }`}
             >
-              {value === 'first' ? "TMDB's first genre" : 'Our genre order'}
+              {value === 'first' ? "The title's main genre" : 'Our fixed order'}
             </button>
           ))}
         </div>
-      ) : (
-        <p className="mt-2 font-mono text-[10px] uppercase tracking-[0.14em] text-teal">
-          {rule === 'first' ? "TMDB's first genre" : 'Our genre order'}
-        </p>
       )}
+      {/* A member cannot change this, so the choice is one sentence, not a
+          control that looks switched off. */}
       <p className="mt-2 text-[12px] leading-snug text-muted">
-        {rule === 'order'
-          ? `Our order: ${genreOrderText()}.`
-          : 'The first genre TMDB lists for a title picks its rubric.'}
-        {!isOwner && ' The group owner sets this.'}
+        {isOwner
+          ? rule === 'order'
+            ? `Our order: ${genreOrderText()}.`
+            : 'The main genre is the first one listed for a title.'
+          : rule === 'order'
+            ? `This group scores a round by our fixed order: ${genreOrderText()}. The group owner sets this.`
+            : "This group scores a round as the title's main genre. The group owner sets this."}
       </p>
       {error && (
         <p role="alert" className="mt-2 text-[13px] leading-snug text-coral">

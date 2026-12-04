@@ -28,3 +28,12 @@ export function colorForGroup(groupId: string): string {
 export function colorForUser(userId: string): string {
   return hashColor(userId)
 }
+
+/**
+ * The letter that stands in for a name on a coloured mark: its first code
+ * point, not charAt(0), because half of an emoji's surrogate pair is a
+ * broken glyph.
+ */
+export function initialOf(name: string): string {
+  return Array.from(name.trim())[0]?.toUpperCase() ?? ''
+}

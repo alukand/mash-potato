@@ -10,8 +10,9 @@ interface TourStep {
   body: string
 }
 
-// Every step names the thing to press. Anchors are data-tour attributes, so a
-// step can point at any element on any screen, not just a tab.
+// Every step names the thing it points at, and none says "tap": only Next
+// moves the tour on. Anchors are data-tour attributes, so a step can point at
+// any element on any screen, not just a tab.
 const TOUR_STEPS: TourStep[] = [
   {
     tab: 'home',
@@ -22,13 +23,13 @@ const TOUR_STEPS: TourStep[] = [
   {
     tab: 'discover',
     anchor: 'tab-discover',
-    title: 'Tap Discover to find the next one',
+    title: 'Discover finds the next one',
     body: 'One search covers films and shows. The shelves run deep: trending, anime, hidden gems, and rows picked from what you rate.',
   },
   {
     tab: 'rate',
     anchor: 'tab-rate',
-    title: 'Tap Rate for movie night',
+    title: 'Rate is movie night',
     body: 'Pick a title, everyone scores blind, then the Reveal drops every number at once.',
   },
   {
@@ -56,12 +57,22 @@ type Rect = { top: number; left: number; width: number; height: number }
 
 const PAD = 8
 
+/** A step's target as it sits on screen right now, or null if it is not there. */
+function anchorRect(anchor: string): Rect | null {
+  const r = document.querySelector<HTMLElement>(`[data-tour="${anchor}"]`)?.getBoundingClientRect()
+  return r && r.width > 0 && r.height > 0
+    ? { top: r.top, left: r.left, width: r.width, height: r.height }
+    : null
+}
+
 // First-run walkthrough: dims the app, cuts a hole around the element each
 // step is about, and shows the real screen behind. Skippable, shown once
 // (mp.toured) and replayable from Profile.
 export function FirstRunTour({ onStep, onDone }: FirstRunTourProps) {
   const [step, setStep] = useState(0)
   const [rect, setRect] = useState<Rect | null>(null)
+  // Steps skipped so far, so the count on the card never jumps a number.
+  const [skipped, setSkipped] = useState(0)
   const current = TOUR_STEPS[step]
   const lastStep = step === TOUR_STEPS.length - 1
 
@@ -74,13 +85,9 @@ export function FirstRunTour({ onStep, onDone }: FirstRunTourProps) {
     let timer: ReturnType<typeof setTimeout>
     setRect(null)
     const measure = () => {
-      const el = document.querySelector<HTMLElement>(`[data-tour="${current.anchor}"]`)
-      const r = el?.getBoundingClientRect()
-      if (r && r.width > 0 && r.height > 0) {
-        setRect({ top: r.top, left: r.left, width: r.width, height: r.height })
-        return true
-      }
-      return false
+      const r = anchorRect(current.anchor)
+      if (r) setRect(r)
+      return r !== null
     }
     const poll = () => {
       // ~2s of retries; a missing anchor just leaves the plain dim in place.
@@ -100,11 +107,24 @@ export function FirstRunTour({ onStep, onDone }: FirstRunTourProps) {
   }, [current.anchor, step])
 
   function advance() {
-    if (lastStep) {
+    // Skip a step with nothing to point at (the Settings pill on an account
+    // with no group). Only a step on the tab already showing can be judged:
+    // its target is on screen by now or it never will be. A step on another
+    // tab has to mount first, so it keeps the plain-dim fallback.
+    let next = step + 1
+    while (
+      next < TOUR_STEPS.length &&
+      TOUR_STEPS[next].tab === current.tab &&
+      !anchorRect(TOUR_STEPS[next].anchor)
+    ) {
+      next++
+    }
+    if (next >= TOUR_STEPS.length) {
       onDone()
       return
     }
-    const next = step + 1
+    const jumped = next - step - 1
+    setSkipped((n) => n + jumped)
     setStep(next)
     onStep(TOUR_STEPS[next].tab)
   }
@@ -118,6 +138,13 @@ export function FirstRunTour({ onStep, onDone }: FirstRunTourProps) {
 
   return (
     <>
+      {/* Takes every tap that is not on the card: the screen behind is there
+          to look at, and opening something on it would leave the tour
+          narrating a page that is gone. Transparent. It shares the nav's
+          layer rather than the dim's because the tabs sit above the dim, and
+          it wins that tie by mounting after the nav. */}
+      <div aria-hidden className="fixed inset-0 z-20" />
+
       {rect ? (
         // The cutout: a transparent box at the target with a huge shadow
         // spread, so everything EXCEPT the target dims. Survives
@@ -140,7 +167,7 @@ export function FirstRunTour({ onStep, onDone }: FirstRunTourProps) {
       <div className="fixed inset-x-5 z-20 mx-auto max-w-[400px]" style={cardStyle}>
         <div key={step} className="mp-rise mp-card rounded-[22px] p-5">
           <p className="font-mono text-[10px] font-bold uppercase tracking-[0.25em] text-gold">
-            {step + 1} of {TOUR_STEPS.length}
+            {step + 1 - skipped} of {TOUR_STEPS.length - skipped}
           </p>
           <h2 className="mt-1.5 font-display text-[21px] font-semibold leading-tight">
             {current.title}
@@ -154,7 +181,7 @@ export function FirstRunTour({ onStep, onDone }: FirstRunTourProps) {
               <button
                 type="button"
                 onClick={onDone}
-                className="shrink-0 rounded-full border border-line px-4 py-2.5 text-[12px] font-semibold text-muted transition-colors hover:text-text"
+                className="min-h-11 shrink-0 rounded-full border border-line px-4 text-[12px] font-semibold text-muted transition-colors hover:text-text"
               >
                 Skip
               </button>

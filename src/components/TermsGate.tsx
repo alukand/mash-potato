@@ -27,7 +27,7 @@ export function TermsGate({ onAgree, onBack }: TermsGateProps) {
           <button
             type="button"
             onClick={onBack}
-            className="mp-rise mb-4 flex items-center gap-1.5 font-mono text-[11px] uppercase tracking-[0.14em] text-muted transition-colors hover:text-text"
+            className="mp-rise mb-4 flex min-h-11 items-center gap-1.5 font-mono text-[11px] uppercase tracking-[0.14em] text-muted transition-colors hover:text-text"
           >
             <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden>
               <path d="m15 5-7 7 7 7" />

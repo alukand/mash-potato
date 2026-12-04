@@ -484,11 +484,25 @@ interface TmdbProvider {
   display_priority?: number
 }
 
-function mapProviders(list: TmdbProvider[] | undefined) {
-  return (list ?? [])
-    .sort((a, b) => (a.display_priority ?? 99) - (b.display_priority ?? 99))
-    .slice(0, 8)
+const byPriority = (a: TmdbProvider, b: TmdbProvider) =>
+  (a.display_priority ?? 99) - (b.display_priority ?? 99)
+
+// `after` is listed behind `list`, each in TMDB's own order, and a service
+// shows once: TMDB files some under two kinds at the same time (free AND with
+// ads), and the app keys its logos by name.
+function mapProviders(list: TmdbProvider[] | undefined, after: TmdbProvider[] = []) {
+  const seen = new Set<string>()
+  return [...(list ?? [])]
+    .sort(byPriority)
+    .concat([...after].sort(byPriority))
     .map((p) => ({ name: p.provider_name ?? 'Unknown', logoPath: p.logo_path ?? null }))
+    .filter((p) => {
+      const key = p.name.trim().toLowerCase()
+      if (seen.has(key)) return false
+      seen.add(key)
+      return true
+    })
+    .slice(0, 8)
 }
 
 async function handleProviders(body: Record<string, unknown>, apiKey: string): Promise<Response> {
@@ -519,11 +533,12 @@ async function handleProviders(body: Record<string, unknown>, apiKey: string): P
       link: forRegion.link ?? null,
       // The same three kinds Discover's Stream filter matches
       // (MONETIZATION_TYPES), so a title found there lists that service here.
-      stream: mapProviders([
-        ...(forRegion.flatrate ?? []),
-        ...(forRegion.free ?? []),
-        ...(forRegion.ads ?? []),
-      ]),
+      // Ad-supported services come after the rest, so the list an older app
+      // version showed keeps its order and only gains entries at the end.
+      stream: mapProviders(
+        [...(forRegion.flatrate ?? []), ...(forRegion.free ?? [])],
+        forRegion.ads ?? [],
+      ),
       rent: mapProviders(forRegion.rent),
       buy: mapProviders(forRegion.buy),
     },
