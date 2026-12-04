@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import {
   fetchBrowse,
   fetchDiscover,
@@ -41,6 +41,36 @@ type TypeFilter = 'both' | 'movie' | 'tv'
 // Anime is not a TMDB genre: the chip is synthetic (negative id) and expands
 // to Animation (16) + Japanese original language in the discover query.
 const ANIME_CHIP_ID = -16
+
+// TMDB keeps separate genre lists for films and shows, and three TV genres
+// are combos of film ones. On Type = All the film chips stand in for them:
+// the combos stay off the chip list, and the show half of a query swaps each
+// of these film ids for its combo.
+const TV_TWIN = new Map<number, number>([
+  [28, 10759], // Action -> Action & Adventure
+  [12, 10759], // Adventure -> Action & Adventure
+  [878, 10765], // Science Fiction -> Sci-Fi & Fantasy
+  [14, 10765], // Fantasy -> Sci-Fi & Fantasy
+  [10752, 10768], // War -> War & Politics
+])
+const TV_COMBOS = new Set(TV_TWIN.values())
+
+// The picked genres as one side of TMDB knows them, or null when that side
+// has no word for one of them: TMDB ANDs genres, so it could match nothing.
+// `known` is that side's own catalogue; until it loads nothing is ruled out.
+function sideGenres(
+  picked: number[],
+  side: 'movie' | 'tv',
+  known: Set<number> | undefined,
+): number[] | null {
+  const ids: number[] = []
+  for (const id of picked) {
+    const own = side === 'tv' && !known?.has(id) ? (TV_TWIN.get(id) ?? id) : id
+    if (known && !known.has(own)) return null
+    if (!ids.includes(own)) ids.push(own)
+  }
+  return ids
+}
 
 // ---- the shelf lineup (streaming-home style) --------------------------------
 // ONE stack, films and shows interleaved — each row is a recipe (a TMDB list
@@ -172,22 +202,118 @@ function onServices(shelf: ShelfDef, streaming: StreamingFilter): ShelfDef | nul
   }
 }
 
+// ---- what Discover keeps while it is unmounted ------------------------------
+// Opening a title swaps the whole tab tree for the title page, and a tab
+// change remounts <main> (App.tsx), so this screen unmounts on every round
+// trip. App puts the scroll offset back, which only lands if the first render
+// after coming back is already the same page. So the search, the filter picks
+// and the results on screen wait here: in memory only (a reload starts
+// clean), and started over whenever who is signed in changes. It holds TMDB
+// catalogue data and filter choices, plus the one thing read from the
+// account: which of your own ratings seed the "Because you rated" rows, so
+// those rows are already in place when the scroll offset lands.
+
+/** Results, and exactly what they answer (a search, or a set of filters). */
+interface Answer {
+  key: string
+  results: TaggedResult[]
+  /** When they were fetched (see MEMO_TTL_MS). */
+  at: number
+}
+
+interface DiscoverMemo {
+  /** The account it belongs to, or 'anon' signed out. */
+  owner: string
+  query: string
+  genreIds: number[]
+  person: TmdbPerson | null
+  year: string
+  /** The region's services, so the first render filters as the last one did. */
+  services: StreamingService[] | null
+  /** The last finished search. */
+  search: Answer | null
+  /** The last filtered grid. */
+  discovery: Answer | null
+  /** Loaded shelf rows by row key ([] is a row that came back empty). */
+  shelves: Map<string, { at: number; items: TmdbResult[] }>
+  /** The "Because you rated" seeds (your own latest ratings); null = not read yet. */
+  seeds: RecSeed[] | null
+}
+
+interface RecSeed {
+  media: 'movie' | 'tv'
+  tmdbId: number
+  name: string
+}
+const seedsKey = (seeds: RecSeed[]) => seeds.map((s) => `${s.media}:${s.tmdbId}`).join(',')
+
+// Anything older than this is fetched again instead of shown: long enough to
+// read a title page and come back, short enough that shelves stay current.
+const MEMO_TTL_MS = 30 * 60 * 1000
+const fresh = (at: number) => Date.now() - at < MEMO_TTL_MS
+
+const emptyMemo = (owner: string): DiscoverMemo => ({
+  owner,
+  query: '',
+  genreIds: [],
+  person: null,
+  year: '',
+  services: null,
+  search: null,
+  discovery: null,
+  shelves: new Map(),
+  seeds: null,
+})
+
+let discoverMemo = emptyMemo('anon')
+
+/** The memo for whoever is browsing; another account starts from nothing. */
+function memoFor(userId: string | null): DiscoverMemo {
+  const owner = userId ?? 'anon'
+  if (discoverMemo.owner !== owner) discoverMemo = emptyMemo(owner)
+  return discoverMemo
+}
+
+// A request that got no answer is not an empty result: say so and offer the
+// retry, in the same words wherever Discover loads titles.
+function CatalogueDown({ onRetry }: { onRetry: () => void }) {
+  return (
+    <div role="alert" className="px-1 text-[13px] text-coral">
+      Could not reach the catalogue.
+      <button type="button" onClick={onRetry} className="min-h-11 px-3 underline">
+        Try again
+      </button>
+    </div>
+  )
+}
+
 // A shelf that waits to fetch until it's near the viewport (streaming-home
 // pattern: the lineup is long, the network cost is per-row). Empty rows
 // collapse; the placeholder holds the row's height so the page doesn't jump.
+// `known` rows (the memo's) are on screen from the first render and are not
+// fetched again. A failed load collapses too, except on the shelf given
+// `onRetry` (the first one), which says so: with the catalogue out of reach
+// every shelf fails, and the page would otherwise be blank.
 function LazyShelf({
   heading,
   eager,
   load,
   onPick,
+  known,
+  onLoaded,
+  onRetry,
 }: {
   heading: string
   eager?: boolean
   load: () => Promise<TmdbResult[]>
   onPick: (item: TmdbResult) => void
+  known?: TmdbResult[]
+  onLoaded?: (items: TmdbResult[]) => void
+  onRetry?: () => void
 }) {
-  const [items, setItems] = useState<TmdbResult[] | undefined>(undefined)
-  const [visible, setVisible] = useState(eager === true)
+  const [items, setItems] = useState<TmdbResult[] | undefined>(known)
+  const [visible, setVisible] = useState(eager === true || known !== undefined)
+  const [failed, setFailed] = useState(false)
   const hostRef = useRef<HTMLDivElement | null>(null)
 
   // Visibility via a direct rect check on scroll/resize (not
@@ -215,14 +341,19 @@ function LazyShelf({
   }, [visible])
 
   useEffect(() => {
-    if (!visible) return
+    // known rows are on screen already
+    if (!visible || items !== undefined) return
     let cancelled = false
     load()
       .then((r) => {
-        if (!cancelled) setItems(r)
+        if (cancelled) return
+        setItems(r)
+        onLoaded?.(r)
       })
       .catch(() => {
-        if (!cancelled) setItems([])
+        if (cancelled) return
+        if (onRetry) setFailed(true)
+        else setItems([])
       })
     return () => {
       cancelled = true
@@ -231,6 +362,7 @@ function LazyShelf({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [visible])
 
+  if (failed && onRetry) return <CatalogueDown onRetry={onRetry} />
   if (items && items.length === 0) return null
   const skeletonClass = visible ? 'mp-skeleton' : 'bg-surface-2'
   return (
@@ -254,7 +386,10 @@ function LazyShelf({
 // sides of TMDB. Where to watch narrows all three: search, the filtered grid
 // and the shelves. Every result opens that title's detail page.
 export function DiscoverScreen({ userId, onOpenTitle }: DiscoverScreenProps) {
-  const [query, setQuery] = useState('')
+  // What the last visit left behind (the memo above); a different account,
+  // or signing out, starts from nothing.
+  const memo = memoFor(userId)
+  const [query, setQuery] = useState(memo.query)
   // The type filter persists: coming back lands where you were browsing.
   const [typeFilter, setTypeFilterState] = useState<TypeFilter>(() => {
     try {
@@ -292,53 +427,109 @@ export function DiscoverScreen({ userId, onOpenTitle }: DiscoverScreenProps) {
     }
   }
   // The region's services: null until in, [] when tmdb-search has no list.
-  const [services, setServices] = useState<StreamingService[] | null>(null)
+  const [services, setServices] = useState<StreamingService[] | null>(memo.services)
   const [moreServices, setMoreServices] = useState(false)
   const streaming = streamingFilterOf(streamingPrefs, services)
   const streamKey = streamingKey(streaming)
   const picked = streamingPrefs[streamingPrefs.mode]
   const serviceChips = services ? servicesFor(services, streamingPrefs.mode, picked) : { main: [], more: [] }
 
-  const { results, searching } = useTmdbSearch(query, typeFilter, true, streaming)
+  // Films and shows share the grid on All, so it stops at eight whole rows of
+  // three; one side alone shows everything TMDB sent.
+  const searchCap = typeFilter === 'both' ? 24 : Infinity
+  const searchKey = [query.trim(), typeFilter, streamKey].join('\n')
+  // The same search as last time (back from a title): its results are on
+  // screen from the first render, with nothing fetched.
+  const [searchSeed] = useState(() => {
+    const kept = memo.search
+    return kept && kept.key === searchKey && fresh(kept.at) ? kept.results : null
+  })
+  const {
+    results,
+    searching,
+    failed: searchFailed,
+    settled: searchSettled,
+    retry: retrySearch,
+  } = useTmdbSearch(query, typeFilter, true, streaming, searchCap, searchSeed)
 
   // filters
   const [showFilters, setShowFilters] = useState(false)
   const [genres, setGenres] = useState<TmdbGenre[]>([])
-  const [selectedGenreIds, setSelectedGenreIds] = useState<number[]>([])
+  const [selectedGenreIds, setSelectedGenreIds] = useState<number[]>(memo.genreIds)
   const [personQuery, setPersonQuery] = useState('')
   const [personResults, setPersonResults] = useState<TmdbPerson[]>([])
-  const [selectedPerson, setSelectedPerson] = useState<TmdbPerson | null>(null)
-  const [year, setYear] = useState('')
+  const [selectedPerson, setSelectedPerson] = useState<TmdbPerson | null>(memo.person)
+  const [year, setYear] = useState(memo.year)
+  // Each side's own genre ids, for the per-side query (see sideGenres).
+  const genreSides = useRef<{ movie?: Set<number>; tv?: Set<number> }>({})
 
-  const [discoverResults, setDiscoverResults] = useState<TaggedResult[]>([])
-  const [discovering, setDiscovering] = useState(false)
+  // The filtered grid, kept with the filters it answers: a grid for other
+  // filters never shows, and one that already answers them is not fetched
+  // again (back from a title). `missed` marks a side that never replied.
+  const [discovery, setDiscovery] = useState<(Answer & { missed: boolean }) | null>(() =>
+    memo.discovery && fresh(memo.discovery.at) ? { ...memo.discovery, missed: false } : null,
+  )
+  const [discoverAttempt, setDiscoverAttempt] = useState(0)
+  // Bumped by the first shelf's "Try again": every shelf loads afresh.
+  const [shelfAttempt, setShelfAttempt] = useState(0)
 
   // "Because you rated {title}" seeds, one per side (your latest rating).
-  const [recSeeds, setRecSeeds] = useState<
-    { media: 'movie' | 'tv'; tmdbId: number; name: string }[]
-  >([])
+  const [recSeeds, setRecSeeds] = useState<RecSeed[]>(memo.seeds ?? [])
 
   const yearNum = /^\d{4}$/.test(year) ? Number(year) : undefined
+  const yearUnclear = year !== '' && yearNum === undefined
   const genreKey = selectedGenreIds.join(',')
   const hasFilters = selectedGenreIds.length > 0 || selectedPerson !== null || yearNum !== undefined
   const textActive = query.trim().length >= 2
+  // TMDB's TV discover has no people filter, so a person narrows films only.
+  const peopleOnShows = selectedPerson !== null && typeFilter === 'tv'
+  const discoverKey = [typeFilter, genreKey, selectedPerson?.id ?? '', yearNum ?? '', streamKey].join('|')
+  const answer = discovery !== null && discovery.key === discoverKey ? discovery : null
 
-  // Load the genre catalog for the filter chips (merged across both sides
-  // when the type filter is open — ids are shared where genres overlap).
+  // What the next mount starts from (see the memo).
+  useEffect(() => {
+    memo.query = query
+    memo.genreIds = selectedGenreIds
+    memo.person = selectedPerson
+    memo.year = year
+  }, [memo, query, selectedGenreIds, selectedPerson, year])
+  useEffect(() => {
+    if (searchSettled && memo.search?.results !== results) {
+      memo.search = { key: searchKey, results, at: Date.now() }
+    }
+  }, [memo, searchSettled, results, searchKey])
+
+  // Load the genre catalog for the filter chips. TMDB keeps one list per
+  // side: each side's own ids are noted for the query (sideGenres), and on
+  // All the two merge into one chip list (ids are shared where genres
+  // overlap) without the TV combos the film chips stand in for.
   useEffect(() => {
     let cancelled = false
     const want: ('movie' | 'tv')[] = typeFilter === 'both' ? ['movie', 'tv'] : [typeFilter]
     Promise.all(want.map((m) => fetchGenres(m).catch(() => [] as TmdbGenre[])))
       .then((lists) => {
         if (cancelled) return
+        want.forEach((m, i) => {
+          if (lists[i].length > 0) genreSides.current[m] = new Set(lists[i].map((g) => g.id))
+        })
+        // The combos only step aside when the film chips are there to stand in.
+        const hideCombos = typeFilter === 'both' && lists[0].length > 0
         const byId = new Map<number, TmdbGenre>()
-        for (const list of lists) for (const genre of list) byId.set(genre.id, byId.get(genre.id) ?? genre)
+        for (const list of lists) {
+          for (const g of list) {
+            if (hideCombos && TV_COMBOS.has(g.id)) continue
+            byId.set(g.id, byId.get(g.id) ?? g)
+          }
+        }
         byId.set(ANIME_CHIP_ID, { id: ANIME_CHIP_ID, name: 'Anime' })
         setGenres([...byId.values()].sort((a, b) => a.name.localeCompare(b.name)))
         // Keep the picks that still exist in the new catalog instead of
         // clearing them: switching All -> Films used to silently discard
-        // every genre chip the user had selected.
-        setSelectedGenreIds((prev) => prev.filter((id) => byId.has(id)))
+        // every genre chip the user had selected. A list that failed to load
+        // says nothing about the picks, so then they all stay.
+        if (lists.every((list) => list.length > 0)) {
+          setSelectedGenreIds((prev) => prev.filter((id) => byId.has(id)))
+        }
       })
       .catch(() => !cancelled && setGenres([]))
     return () => {
@@ -351,12 +542,16 @@ export function DiscoverScreen({ userId, onOpenTitle }: DiscoverScreenProps) {
   useEffect(() => {
     let cancelled = false
     fetchStreamingServices()
-      .then((list) => !cancelled && setServices(list))
+      .then((list) => {
+        if (cancelled) return
+        memo.services = list
+        setServices(list)
+      })
       .catch(() => !cancelled && setServices([]))
     return () => {
       cancelled = true
     }
-  }, [])
+  }, [memo])
 
   // Debounced people search for the person picker.
   useEffect(() => {
@@ -379,54 +574,72 @@ export function DiscoverScreen({ userId, onOpenTitle }: DiscoverScreenProps) {
 
   // Run a filtered discovery when filters are set and no text search is active.
   useEffect(() => {
-    if (textActive || !hasFilters) {
-      setDiscoverResults([])
-      return
-    }
+    if (textActive || !hasFilters || peopleOnShows) return
+    // The grid in hand already answers these filters (back from a title).
+    if (discovery !== null && discovery.key === discoverKey && !discovery.missed) return
     let stale = false
-    setDiscovering(true)
     const t = setTimeout(() => {
       const anime = selectedGenreIds.includes(ANIME_CHIP_ID)
-      const realIds = selectedGenreIds.filter((id) => id > 0)
-      const filters = {
-        genreIds: anime && !realIds.includes(16) ? [...realIds, 16] : realIds,
-        personId: selectedPerson?.id,
-        year: yearNum,
-        language: anime ? 'ja' : undefined,
-        streaming: streaming ?? undefined,
-      }
-      const want: ('movie' | 'tv')[] = typeFilter === 'both' ? ['movie', 'tv'] : [typeFilter]
-      Promise.all(
-        want.map((m) =>
+      const wanted = selectedGenreIds.filter((id) => id > 0)
+      // A person narrows films only, so the show half is not asked at all.
+      const sides: ('movie' | 'tv')[] = selectedPerson
+        ? ['movie']
+        : typeFilter === 'both'
+          ? ['movie', 'tv']
+          : [typeFilter]
+      // A side that never replies counts as missed, not as empty.
+      let missed = false
+      const requests: Promise<TaggedResult[]>[] = sides.flatMap((m) => {
+        const ids = sideGenres(wanted, m, genreSides.current[m])
+        // TMDB ANDs genres: a side with no word for one of them matches nothing.
+        if (ids === null) return []
+        const filters = {
+          genreIds: anime && !ids.includes(16) ? [...ids, 16] : ids,
+          personId: selectedPerson?.id,
+          year: yearNum,
+          language: anime ? 'ja' : undefined,
+          streaming: streaming ?? undefined,
+        }
+        return [
           fetchDiscover(filters, m)
-            .then((rs) => rs.map((r) => ({ ...r, mediaType: m })))
-            .catch(() => [] as TaggedResult[]),
-        ),
-      )
-        .then((lists) => {
-          if (stale) return
-          // interleave films/shows so neither side buries the other
-          const [a, b] = [lists[0] ?? [], lists[1] ?? []]
-          const merged: TaggedResult[] = []
-          for (let i = 0; i < Math.max(a.length, b.length); i++) {
-            if (a[i]) merged.push(a[i])
-            if (b[i]) merged.push(b[i])
-          }
-          setDiscoverResults(merged)
-        })
-        .finally(() => !stale && setDiscovering(false))
+            .then((rs): TaggedResult[] => rs.map((r) => ({ ...r, mediaType: m })))
+            .catch((): TaggedResult[] => {
+              missed = true
+              return []
+            }),
+        ]
+      })
+      Promise.all(requests).then((lists) => {
+        if (stale) return
+        // interleave films/shows so neither side buries the other
+        const [a, b] = [lists[0] ?? [], lists[1] ?? []]
+        const merged: TaggedResult[] = []
+        for (let i = 0; i < Math.max(a.length, b.length); i++) {
+          if (a[i]) merged.push(a[i])
+          if (b[i]) merged.push(b[i])
+        }
+        const found = { key: discoverKey, results: merged, at: Date.now() }
+        setDiscovery({ ...found, missed })
+        // only a whole answer is worth keeping for the next mount
+        if (!missed) memo.discovery = found
+      })
     }, 300)
     return () => {
       stale = true
       clearTimeout(t)
     }
+    // discoverKey stands for every filter read here; `discovery` is read as
+    // it stood, since an answer arriving must not run this again
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [genreKey, selectedPerson, yearNum, typeFilter, textActive, hasFilters, streamKey])
+  }, [discoverKey, textActive, hasFilters, discoverAttempt])
 
   // Resolve the "Because you rated" seeds (latest rating on each side).
   useEffect(() => {
     let cancelled = false
-    setRecSeeds([])
+    // The last visit's seeds stay up while they are read again.
+    setRecSeeds((prev) =>
+      seedsKey(prev) === seedsKey(memo.seeds ?? []) ? prev : (memo.seeds ?? []),
+    )
     if (userId === null) return
     Promise.all([
       fetchMyGlobalRatings(userId).catch(() => []),
@@ -434,18 +647,22 @@ export function DiscoverScreen({ userId, onOpenTitle }: DiscoverScreenProps) {
     ]).then(([solo, grouped]) => {
       if (cancelled) return
       const all = [...solo, ...grouped]
-      const seeds: { media: 'movie' | 'tv'; tmdbId: number; name: string }[] = []
+      const seeds: RecSeed[] = []
       for (const media of ['movie', 'tv'] as const) {
         const pick = all.find((t) => t.mediaType === media && typeof t.tmdbId === 'number')
         if (pick && typeof pick.tmdbId === 'number') {
           seeds.push({ media, tmdbId: pick.tmdbId, name: pick.name })
         }
       }
-      setRecSeeds(seeds)
+      memo.seeds = seeds
+      // Same seeds as before: keep the rows that are already on screen.
+      setRecSeeds((prev) => (seedsKey(prev) === seedsKey(seeds) ? prev : seeds))
     })
     return () => {
       cancelled = true
     }
+    // memo follows userId (memoFor)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [userId])
 
   function toggleGenre(id: number) {
@@ -464,13 +681,65 @@ export function DiscoverScreen({ userId, onOpenTitle }: DiscoverScreenProps) {
     )
   }
 
+  // Clear resets what describes this one search. Type and Where to watch
+  // describe the person (what they watch, which services they have) and are
+  // saved on purpose, so they stay.
   function clearFilters() {
     setSelectedGenreIds([])
     setSelectedPerson(null)
     setPersonQuery('')
     setYear('')
-    setTypeFilter('both')
-    setStreamingPrefs({ ...NO_STREAMING, mode: streamingPrefs.mode })
+  }
+  const canClear = selectedGenreIds.length > 0 || selectedPerson !== null || year !== ''
+
+  // Where to watch has its own Clear: the services filtering right now, in
+  // this mode only (the other mode keeps its picks).
+  function clearServices() {
+    if (!streaming) return
+    const on = new Set(streaming.providerIds)
+    const rest = streamingPrefs[streamingPrefs.mode].filter((id) => !on.has(id))
+    setStreamingPrefs(
+      streamingPrefs.mode === 'stream'
+        ? { ...streamingPrefs, stream: rest }
+        : { ...streamingPrefs, rent_buy: rest },
+    )
+  }
+
+  // "Show titles" sits at the foot of the open panel, which is taller than
+  // the screen. It closes the panel; once the panel is gone the page moves so
+  // the results, which start right under the top section, lead the screen.
+  const topRef = useRef<HTMLElement | null>(null)
+  const filtersToggleRef = useRef<HTMLButtonElement | null>(null)
+  const showingTitles = useRef(false)
+  function showTitles() {
+    showingTitles.current = true
+    setShowFilters(false)
+  }
+  useLayoutEffect(() => {
+    if (showFilters || !showingTitles.current) return
+    showingTitles.current = false
+    const top = topRef.current
+    if (top) window.scrollTo(0, window.scrollY + top.getBoundingClientRect().bottom)
+    // the pressed button went with the panel: hand focus to the panel's toggle
+    filtersToggleRef.current?.focus({ preventScroll: true })
+  }, [showFilters])
+
+  function retryDiscovery() {
+    setDiscovery(null)
+    setDiscoverAttempt((n) => n + 1)
+  }
+  const retryShelves = () => setShelfAttempt((n) => n + 1)
+
+  // A shelf's place in the memo: its rows if they are known and still fresh,
+  // and where to note them once they load.
+  const keptRow = (rowKey: string) => {
+    const row = memo.shelves.get(rowKey)
+    return {
+      known: row && fresh(row.at) ? row.items : undefined,
+      onLoaded: (items: TmdbResult[]) => {
+        memo.shelves.set(rowKey, { at: Date.now(), items })
+      },
+    }
   }
 
   const activeFilterCount =
@@ -495,7 +764,7 @@ export function DiscoverScreen({ userId, onOpenTitle }: DiscoverScreenProps) {
 
   return (
     <div className="flex flex-col gap-6">
-      <section className="mp-rise">
+      <section ref={topRef} className="mp-rise">
         <h1 className="mb-4 font-display text-[30px] font-semibold leading-tight">Find your next watch.</h1>
         <input
           type="search"
@@ -510,6 +779,7 @@ export function DiscoverScreen({ userId, onOpenTitle }: DiscoverScreenProps) {
         {/* filter toggle */}
         <div className="mt-2 flex items-center justify-between px-1">
           <button
+            ref={filtersToggleRef}
             type="button"
             onClick={() => setShowFilters((s) => !s)}
             aria-expanded={showFilters}
@@ -524,7 +794,7 @@ export function DiscoverScreen({ userId, onOpenTitle }: DiscoverScreenProps) {
               <span className="tabular grid h-5 min-w-5 place-items-center rounded-full bg-teal/15 px-1 font-mono text-[10px] text-teal">{activeFilterCount}</span>
             )}
           </button>
-          {activeFilterCount > 0 && (
+          {canClear && (
             <button
               type="button"
               onClick={clearFilters}
@@ -631,15 +901,29 @@ export function DiscoverScreen({ userId, onOpenTitle }: DiscoverScreenProps) {
                     )
                   })}
                 </div>
-                {serviceChips.more.length > 0 && (
-                  <button
-                    type="button"
-                    onClick={() => setMoreServices((open) => !open)}
-                    aria-expanded={moreServices}
-                    className="mt-1 min-h-11 px-1 text-[12px] font-semibold text-teal"
-                  >
-                    {moreServices ? 'Fewer services' : 'More services'}
-                  </button>
+                {(serviceChips.more.length > 0 || streaming) && (
+                  <div className="mt-1 flex items-center">
+                    {serviceChips.more.length > 0 && (
+                      <button
+                        type="button"
+                        onClick={() => setMoreServices((open) => !open)}
+                        aria-expanded={moreServices}
+                        className="min-h-11 px-1 text-[12px] font-semibold text-teal"
+                      >
+                        {moreServices ? 'Fewer services' : 'More services'}
+                      </button>
+                    )}
+                    {streaming && (
+                      <button
+                        type="button"
+                        onClick={clearServices}
+                        aria-label="Clear services"
+                        className="ml-auto min-h-11 px-3 text-[12px] text-muted transition-colors hover:text-coral"
+                      >
+                        Clear
+                      </button>
+                    )}
+                  </div>
                 )}
                 <JustWatchCredit className="mt-1 px-1" />
               </div>
@@ -734,6 +1018,11 @@ export function DiscoverScreen({ userId, onOpenTitle }: DiscoverScreenProps) {
                   )}
                 </>
               )}
+              {selectedPerson && !peopleOnShows && (
+                <p className="mt-2 px-1 text-[12px] leading-snug text-muted">
+                  The people filter covers films only.
+                </p>
+              )}
             </div>
 
             <div>
@@ -746,11 +1035,26 @@ export function DiscoverScreen({ userId, onOpenTitle }: DiscoverScreenProps) {
                 max={2100}
                 placeholder="e.g. 2014"
                 aria-label="Filter by release year"
+                aria-describedby={yearUnclear ? 'discover-year-hint' : undefined}
                 value={year}
                 onChange={(e) => setYear(e.target.value)}
                 className={fieldClass}
               />
+              {yearUnclear && (
+                <p id="discover-year-hint" className="mt-2 px-1 text-[12px] leading-snug text-muted">
+                  Enter a four digit year.
+                </p>
+              )}
             </div>
+
+            {/* the panel is taller than the screen: a way out at its foot */}
+            <button
+              type="button"
+              onClick={showTitles}
+              className="min-h-11 w-full rounded-full border border-teal/40 px-4 text-[13px] font-semibold text-teal"
+            >
+              Show titles
+            </button>
           </div>
         )}
       </section>
@@ -759,6 +1063,8 @@ export function DiscoverScreen({ userId, onOpenTitle }: DiscoverScreenProps) {
         <section className="mp-rise">
           {results.length > 0 ? (
             <PosterResultGrid results={results} onOpenTitle={onOpenTitle} />
+          ) : searchFailed ? (
+            <CatalogueDown onRetry={retrySearch} />
           ) : (
             !searching && (
               <div className="flex items-center gap-3 px-1">
@@ -773,10 +1079,16 @@ export function DiscoverScreen({ userId, onOpenTitle }: DiscoverScreenProps) {
         </section>
       ) : hasFilters ? (
         <section className="mp-rise">
-          {discovering ? (
+          {peopleOnShows ? (
+            <p className="px-1 text-[13px] text-muted">
+              The people filter covers films only. Switch Type to Films or All.
+            </p>
+          ) : answer === null ? (
             <p className="px-1 font-mono text-[10px] text-muted">finding titles…</p>
-          ) : discoverResults.length > 0 ? (
-            <PosterResultGrid results={discoverResults} onOpenTitle={onOpenTitle} />
+          ) : answer.results.length > 0 ? (
+            <PosterResultGrid results={answer.results} onOpenTitle={onOpenTitle} />
+          ) : answer.missed ? (
+            <CatalogueDown onRetry={retryDiscovery} />
           ) : (
             <p className="px-1 text-[13px] text-muted">No titles match those filters.</p>
           )}
@@ -786,12 +1098,14 @@ export function DiscoverScreen({ userId, onOpenTitle }: DiscoverScreenProps) {
           {/* films and shows in one stack; the Type filter narrows it.
               Rows load as you scroll and empty rows collapse. */}
           {shelves.map((shelf, i) => (
-            <div key={`${typeFilter}:${streamKey}:${shelf.key}`} className="contents">
+            <div key={`${shelfAttempt}:${typeFilter}:${streamKey}:${shelf.key}`} className="contents">
               <LazyShelf
                 heading={shelf.heading}
                 eager={i < 3}
                 load={() => loadShelf(shelf.spec, shelf.media)}
                 onPick={(it) => onOpenTitle(it.tmdbId, shelf.media)}
+                {...keptRow(`${streamKey}:${shelf.key}`)}
+                onRetry={i === 0 ? retryShelves : undefined}
               />
               {/* the personalized rows slot in right under the trending pair */}
               {i === (typeFilter === 'both' ? 1 : 0) &&
@@ -802,6 +1116,7 @@ export function DiscoverScreen({ userId, onOpenTitle }: DiscoverScreenProps) {
                     eager
                     load={() => fetchRecommendations(seed.tmdbId, seed.media)}
                     onPick={(it) => onOpenTitle(it.tmdbId, seed.media)}
+                    {...keptRow(`recs:${seed.media}:${seed.tmdbId}`)}
                   />
                 ))}
             </div>

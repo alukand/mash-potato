@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import {
   acceptDiscussionTerms,
   blockUserRpc,
@@ -23,6 +23,7 @@ import {
 import type { InboxEntry, MessageEntry, MessageReactionKind } from '../lib/api'
 import { colorForUser } from '../lib/palette'
 import { Avatar } from '../components/avatars'
+import { Sheet } from '../components/Sheet'
 import { fieldClassSm } from '../components/ui'
 
 interface ThreadScreenProps {
@@ -54,6 +55,45 @@ function dayLabel(iso: string): string {
 const timeLabel = (iso: string) =>
   new Date(iso).toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' })
 
+/** One fetchThread page. A full one means there may be more behind it. */
+const PAGE = 40
+/** How close to the end of the page still counts as following along. */
+const NEAR_END = 120
+
+const pageEnd = () => document.documentElement.scrollHeight
+const gapToEnd = () => pageEnd() - window.scrollY - window.innerHeight
+/** Resting on the end, give or take a rounding pixel. */
+const atEnd = () => gapToEnd() < 2
+
+// One source for the block wording, so the menu's confirm and the message
+// sheet's can never drift apart.
+const BLOCK_COPY =
+  'They will not be able to message you, and you will not see each other here. In any group chat you share, their messages are hidden from you rather than stopped. You can undo this in Profile.'
+
+/**
+ * Fold one fetched page (newest first) into what is loaded. The page starts
+ * just below `afterId` (null: at the newest message) and replaces the span it
+ * covers, so a message inside that span that did not come back (hidden by a
+ * report or a block) leaves the list too. Null when `afterId` is no longer
+ * loaded. `hasEarlier` is null when this page does not change the answer.
+ */
+function foldPage(
+  loaded: MessageEntry[],
+  page: MessageEntry[],
+  afterId: string | null,
+): { list: MessageEntry[]; hasEarlier: boolean | null } | null {
+  const start = afterId === null ? 0 : loaded.findIndex((m) => m.id === afterId) + 1
+  if (afterId !== null && start === 0) return null
+  const head = loaded.slice(0, start)
+  // A short page reached the first message: nothing older exists.
+  if (page.length < PAGE) return { list: [...head, ...page], hasEarlier: false }
+  const oldestId = page[page.length - 1].id
+  const end = loaded.findIndex((m, i) => i >= start && m.id === oldestId)
+  // A full page that runs past what is loaded: there may be more behind it.
+  if (end < 0) return { list: [...head, ...page], hasEarlier: true }
+  return { list: [...head, ...page, ...loaded.slice(end + 1)], hasEarlier: null }
+}
+
 // One conversation. Messages arrive newest-first from the API and are flipped
 // for display, so the newest sits at the bottom like every other chat.
 export function ThreadScreen({
@@ -72,7 +112,7 @@ export function ThreadScreen({
   const [blindRound, setBlindRound] = useState(false)
   /** Message the action sheet is open for. */
   const [actionFor, setActionFor] = useState<MessageEntry | null>(null)
-  const [confirmKind, setConfirmKind] = useState<'delete' | 'report' | null>(null)
+  const [confirmKind, setConfirmKind] = useState<'delete' | 'report' | 'block' | null>(null)
   const [replyTo, setReplyTo] = useState<MessageEntry | null>(null)
   const [menuOpen, setMenuOpen] = useState(false)
   /** undefined = not checked yet; false = show the house rules first. */
@@ -80,27 +120,86 @@ export function ThreadScreen({
   const [confirmBlock, setConfirmBlock] = useState(false)
   /** Who is typing right now; entries expire on their own. */
   const [typers, setTypers] = useState<Set<string>>(new Set())
+  /** A full last page: there may be older messages to show. */
+  const [hasEarlier, setHasEarlier] = useState(false)
+  const [loadingEarlier, setLoadingEarlier] = useState(false)
+  /** A confirmation shown above the composer; it clears itself. */
+  const [notice, setNotice] = useState<string | null>(null)
   const bottomRef = useRef<HTMLDivElement | null>(null)
+  const fieldRef = useRef<HTMLTextAreaElement | null>(null)
   const typingRef = useRef<{ ping: () => void; stop: () => void } | null>(null)
   const lastPingRef = useRef(0)
+  const loadSeq = useRef(0)
+  /** Which inbox list this chat was last found in. */
+  const archivedRef = useRef(false)
+  /** The list as the fetches see it. A merge needs the current one, not
+   *  whichever render a callback closed over. */
+  const loadedRef = useRef<MessageEntry[] | undefined>(undefined)
+  /** What the next paint does to the scroll position: go to the end, or hold
+   *  the reader's place (`top` is where the end of the list sat before). */
+  const scrollPlanRef = useRef<'end' | { top: number } | null>(null)
+  /** True while the reader rests on the end of the page. A scroll listener
+   *  keeps it, so a render can tell where they were before it grew the page. */
+  const pinnedRef = useRef(true)
+
+  const commit = useCallback((list: MessageEntry[], earlier: boolean | null) => {
+    loadedRef.current = list
+    setMessages(list)
+    if (earlier !== null) setHasEarlier(earlier)
+  }, [])
 
   const load = useCallback(async () => {
+    // A slow reload must not land on top of a newer one.
+    const seq = ++loadSeq.current
     try {
       const [page, inbox, mates, reads] = await Promise.all([
-        fetchThread(conversationId, userId),
-        fetchInbox(false).catch(() => [] as InboxEntry[]),
+        fetchThread(conversationId, userId, { limit: PAGE }),
+        fetchInbox(archivedRef.current).catch(() => [] as InboxEntry[]),
         fetchGroupmates().catch(() => []),
         fetchReadReceipts(conversationId).catch(() => []),
       ])
-      setMessages(page)
+      if (seq !== loadSeq.current) return
+      let entry = inbox.find((e) => e.conversationId === conversationId) ?? null
+      if (!entry) {
+        // An archived chat is only in the other list, and a push can open one.
+        const rest = await fetchInbox(!archivedRef.current).catch(() => [] as InboxEntry[])
+        if (seq !== loadSeq.current) return
+        entry = rest.find((e) => e.conversationId === conversationId) ?? null
+      }
+      if (entry) archivedRef.current = entry.archived
+
+      // Merge the newest page in, never replace: earlier pages stay loaded.
+      const before = loadedRef.current
+      const folded = foldPage(before ?? [], page, null)
+      if (!folded) return
+      const known = new Set((before ?? []).map((m) => m.id))
+      const arrived = before === undefined ? [] : page.filter((m) => !known.has(m.id))
+      // Go to the end once, on opening. After that only for a new newest
+      // message that lands while the reader is near the end: a reaction, or
+      // a message arriving while they read further up, must not move them.
+      if (
+        before === undefined ||
+        (page.length > 0 && !known.has(page[0].id) && gapToEnd() <= NEAR_END)
+      ) {
+        scrollPlanRef.current = 'end'
+      }
+      if (arrived.length > 0) {
+        // Their message is here, so they have stopped typing it.
+        setTypers((prev) => {
+          const next = new Set(prev)
+          for (const m of arrived) next.delete(m.senderId)
+          return next.size === prev.size ? prev : next
+        })
+      }
+      commit(folded.list, folded.hasEarlier)
       setReceipts(reads)
-      const entry = inbox.find((e) => e.conversationId === conversationId) ?? null
       setMeta(entry)
       const roster = new Map(mates.map((m) => [m.userId, m.displayName]))
       // Same as the inbox: a stranger who messaged you is not a groupmate, so
       // the header would read "Someone" without this.
       if (entry?.kind === 'dm' && entry.otherUserId && !roster.has(entry.otherUserId)) {
         const extra = await fetchPeopleProfiles([entry.otherUserId])
+        if (seq !== loadSeq.current) return
         const p = extra.get(entry.otherUserId)
         if (p) roster.set(entry.otherUserId, p.displayName)
       }
@@ -108,12 +207,14 @@ export function ThreadScreen({
       setError(null)
       if (entry?.groupId) {
         const latest = await fetchLatestSession(entry.groupId).catch(() => null)
+        if (seq !== loadSeq.current) return
         setBlindRound(latest?.state === 'blind')
       }
     } catch (err) {
+      if (seq !== loadSeq.current) return
       setError(err instanceof Error ? err.message : 'Could not open this conversation')
     }
-  }, [conversationId, userId])
+  }, [conversationId, userId, commit])
 
   useEffect(() => {
     void load()
@@ -164,16 +265,78 @@ export function ThreadScreen({
     void markConversationRead(conversationId).catch(() => {})
   }, [conversationId, messages])
 
-  useEffect(() => {
-    bottomRef.current?.scrollIntoView({ block: 'end' })
+  // Before paint, so the reader never sees the list jump.
+  useLayoutEffect(() => {
+    const plan = scrollPlanRef.current
+    scrollPlanRef.current = null
+    if (plan === 'end') {
+      // The true end of the page, not the last message: the composer is
+      // sticky, so stopping short leaves it pinned over that message.
+      window.scrollTo(0, pageEnd())
+    } else if (plan && bottomRef.current) {
+      // Earlier messages went in above: put what was on screen back.
+      window.scrollBy(0, bottomRef.current.getBoundingClientRect().top - plan.top)
+    }
   }, [messages])
 
-  async function run(label: string, fn: () => Promise<unknown>) {
+  useEffect(() => {
+    const onScroll = () => {
+      pinnedRef.current = atEnd()
+    }
+    window.addEventListener('scroll', onScroll, { passive: true })
+    return () => window.removeEventListener('scroll', onScroll)
+  }, [])
+
+  // The field grows with the draft, up to its max height. Measuring means
+  // collapsing it first, which can drag the page up under a reader at the
+  // end, so the scroll position is put back afterwards.
+  useLayoutEffect(() => {
+    const field = fieldRef.current
+    if (!field) return
+    const y = window.scrollY
+    const wasAtEnd = atEnd()
+    field.style.height = 'auto'
+    field.style.height = `${field.scrollHeight + field.offsetHeight - field.clientHeight}px`
+    window.scrollTo(0, wasAtEnd ? pageEnd() : y)
+  }, [body])
+
+  // A reader resting on the end stays there when the page grows under them
+  // (a reaction, "Seen", the typing line, a taller composer). The composer
+  // is sticky, so whatever was added would otherwise sit behind it. Anyone
+  // who has scrolled up, even a little, is left alone.
+  useLayoutEffect(() => {
+    if (pinnedRef.current && !atEnd()) window.scrollTo(0, pageEnd())
+  })
+
+  useEffect(() => {
+    if (!notice) return
+    const t = setTimeout(() => setNotice(null), 4000)
+    return () => clearTimeout(t)
+  }, [notice])
+
+  // load() refetches only the newest page. A message further back needs its
+  // own page fetched again, or a reaction, delete or report on it never shows.
+  async function refreshOlder(messageId: string) {
+    const list = loadedRef.current ?? []
+    const at = list.findIndex((m) => m.id === messageId)
+    if (at < PAGE) return
+    const after = list[at - 1]
+    const page = await fetchThread(conversationId, userId, {
+      limit: PAGE,
+      before: { createdAt: after.createdAt, id: after.id },
+    })
+    const folded = foldPage(loadedRef.current ?? [], page, after.id)
+    if (folded) commit(folded.list, folded.hasEarlier)
+  }
+
+  /** `touched` is the message the action was about, if it was about one. */
+  async function run(label: string, fn: () => Promise<unknown>, touched?: string) {
     setBusy(true)
     setError(null)
     try {
       await fn()
       await load()
+      if (touched) await refreshOlder(touched)
     } catch (err) {
       setError(err instanceof Error ? err.message : label)
     } finally {
@@ -181,21 +344,69 @@ export function ThreadScreen({
     }
   }
 
+  async function showEarlier() {
+    const list = loadedRef.current
+    const oldest = list?.[list.length - 1]
+    if (!oldest || loadingEarlier) return
+    setLoadingEarlier(true)
+    setError(null)
+    try {
+      const page = await fetchThread(conversationId, userId, {
+        limit: PAGE,
+        before: { createdAt: oldest.createdAt, id: oldest.id },
+      })
+      const folded = foldPage(loadedRef.current ?? [], page, oldest.id)
+      if (folded) {
+        // Measured before the new rows exist, so the list can be put back
+        // exactly where the reader left it.
+        const end = bottomRef.current
+        if (end) scrollPlanRef.current = { top: end.getBoundingClientRect().top }
+        commit(folded.list, folded.hasEarlier)
+      }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Could not load earlier messages')
+    } finally {
+      setLoadingEarlier(false)
+    }
+  }
+
+  // Block from a message, for chats that have no menu row for it. The same
+  // call as the menu's block: passing the conversation files a report for
+  // their latest message (guideline 1.2).
+  function blockSender(senderId: string) {
+    void run('Could not block them', async () => {
+      await blockUserRpc(senderId, conversationId)
+      if (meta?.kind === 'dm') {
+        onBack()
+      } else {
+        // In a group their messages are hidden now, on every loaded page:
+        // start again from the newest one rather than keep stale rows.
+        loadedRef.current = undefined
+      }
+    })
+  }
+
   async function handleSend() {
-    const text = body.trim()
+    const draft = body
+    const text = draft.trim()
     if (text.length === 0 || busy) return
     setBusy(true)
     setError(null)
     try {
       await sendMessage(conversationId, { body: text, replyToId: replyTo?.id ?? null })
-      setBody('')
-      setReplyTo(null)
-      await load()
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Could not send that')
-    } finally {
       setBusy(false)
+      return
     }
+    // Sent: free the composer now rather than hold it for the reload. The
+    // field stays live while sending, so keep anything typed since.
+    setBody((cur) => (cur.startsWith(draft) ? cur.slice(draft.length) : cur))
+    setReplyTo(null)
+    setBusy(false)
+    // Sending takes you to the end; load() keeps you there as it lands.
+    window.scrollTo(0, pageEnd())
+    void load()
   }
 
   function closeSheet() {
@@ -223,13 +434,18 @@ export function ThreadScreen({
     : []
 
   return (
-    <div className="flex min-h-[100dvh] flex-col px-5 pt-safe">
-      <header className="mp-rise mb-3 flex items-center gap-3">
+    <div className="flex min-h-[100dvh] flex-col px-5">
+      {/* Sticky like the composer, so Back and the options stay in reach deep
+          in a long thread, with the menu and any error held under them. It
+          carries the top safe area itself: stuck at 0 it would otherwise
+          slide under the status bar. */}
+      <div className="sticky top-0 z-10 -mx-5 mb-3 border-b border-line/50 bg-bg/90 px-5 pb-3 pt-safe backdrop-blur-md">
+      <header className="mp-rise flex items-center gap-3">
         <button
           type="button"
           onClick={onBack}
           aria-label="Back"
-          className="grid h-9 w-9 shrink-0 place-items-center rounded-full border border-line/60 text-text transition-colors hover:text-teal active:bg-surface-2"
+          className="grid h-11 w-11 shrink-0 place-items-center rounded-full border border-line/60 text-text transition-colors hover:text-teal active:bg-surface-2"
         >
           <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden>
             <path d="m15 5-7 7 7 7" />
@@ -243,7 +459,9 @@ export function ThreadScreen({
           onClick={() => setMenuOpen((v) => !v)}
           aria-label="Conversation options"
           aria-expanded={menuOpen}
-          className="grid h-9 w-9 shrink-0 place-items-center rounded-full border border-line/60 text-muted transition-colors hover:text-text active:bg-surface-2"
+          // Nothing to open until the chat's details are in.
+          disabled={!meta}
+          className="grid h-11 w-11 shrink-0 place-items-center rounded-full border border-line/60 text-muted transition-colors hover:text-text active:bg-surface-2 disabled:opacity-50"
         >
           <svg width="15" height="15" viewBox="0 0 24 24" fill="currentColor" aria-hidden>
             <circle cx="5" cy="12" r="1.7" />
@@ -254,7 +472,7 @@ export function ThreadScreen({
       </header>
 
       {menuOpen && meta && (
-        <div className="mp-rise mb-3 overflow-hidden rounded-2xl border border-line bg-surface-2">
+        <div className="mp-rise mt-3 overflow-hidden rounded-2xl border border-line bg-surface-2">
           <button
             type="button"
             disabled={busy}
@@ -264,7 +482,7 @@ export function ThreadScreen({
                 setConversationPrefs(conversationId, { muted: !meta.muted }),
               )
             }}
-            className="flex w-full items-center justify-between px-4 py-3 text-left text-[13px] font-medium transition-colors active:bg-surface disabled:opacity-50"
+            className="flex min-h-11 w-full items-center justify-between px-4 py-3 text-left text-[13px] font-medium transition-colors active:bg-surface disabled:opacity-50"
           >
             {meta.muted ? 'Unmute this chat' : 'Mute this chat'}
             <span className="font-mono text-[10px] uppercase tracking-wide text-muted">
@@ -276,14 +494,21 @@ export function ThreadScreen({
             disabled={busy}
             onClick={() => {
               setMenuOpen(false)
-              void run('Could not archive that', async () => {
-                await setConversationPrefs(conversationId, { archived: true })
-                onBack()
-              })
+              if (meta.archived) {
+                // Stays open: the chat is back in the inbox, and this is it.
+                void run('Could not unarchive that', () =>
+                  setConversationPrefs(conversationId, { archived: false }),
+                )
+              } else {
+                void run('Could not archive that', async () => {
+                  await setConversationPrefs(conversationId, { archived: true })
+                  onBack()
+                })
+              }
             }}
-            className="flex w-full items-center px-4 py-3 text-left text-[13px] font-medium transition-colors active:bg-surface disabled:opacity-50"
+            className="flex min-h-11 w-full items-center px-4 py-3 text-left text-[13px] font-medium transition-colors active:bg-surface disabled:opacity-50"
           >
-            Archive
+            {meta.archived ? 'Unarchive' : 'Archive'}
           </button>
           {meta.kind === 'custom' && (
             <button
@@ -296,7 +521,7 @@ export function ThreadScreen({
                   onBack()
                 })
               }}
-              className="flex w-full items-center px-4 py-3 text-left text-[13px] font-medium text-coral transition-colors active:bg-surface disabled:opacity-50"
+              className="flex min-h-11 w-full items-center px-4 py-3 text-left text-[13px] font-medium text-coral transition-colors active:bg-surface disabled:opacity-50"
             >
               Leave this chat
             </button>
@@ -309,7 +534,7 @@ export function ThreadScreen({
                 setMenuOpen(false)
                 setConfirmBlock(true)
               }}
-              className="flex w-full items-center px-4 py-3 text-left text-[13px] font-medium text-coral transition-colors active:bg-surface disabled:opacity-50"
+              className="flex min-h-11 w-full items-center px-4 py-3 text-left text-[13px] font-medium text-coral transition-colors active:bg-surface disabled:opacity-50"
             >
               Block {title}
             </button>
@@ -318,17 +543,13 @@ export function ThreadScreen({
       )}
 
       {confirmBlock && meta?.otherUserId && (
-        <div className="mp-rise mb-3 rounded-2xl border border-coral/30 bg-coral/5 p-4">
+        <div className="mp-rise mt-3 rounded-2xl border border-coral/30 bg-coral/5 p-4">
           <p className="text-[13px] font-semibold leading-snug text-coral">
             Block {title}?
           </p>
           {/* Precise on purpose: a block STOPS a DM, but in a group chat it
               can only hide, because you are both legitimately in the room. */}
-          <p className="mt-1.5 text-[12px] leading-snug text-muted">
-            They will not be able to message you, and you will not see each
-            other here. In any group chat you share, their messages are hidden
-            from you rather than stopped. You can undo this in Profile.
-          </p>
+          <p className="mt-1.5 text-[12px] leading-snug text-muted">{BLOCK_COPY}</p>
           <div className="mt-3 flex items-center gap-2">
             <button
               type="button"
@@ -360,6 +581,14 @@ export function ThreadScreen({
         </div>
       )}
 
+      {/* The first load's error is shown with its retry, down in the list. */}
+      {error && messages !== undefined && (
+        <p role="alert" className="mp-rise mt-2 text-[13px] leading-snug text-coral">
+          {error}
+        </p>
+      )}
+      </div>
+
       {/* Etiquette, not enforcement: RLS already stops anyone SEEING a score
           early, and people can text outside the app anyway. */}
       {blindRound && (
@@ -374,16 +603,41 @@ export function ThreadScreen({
         </p>
       )}
 
-      {error && (
-        <p role="alert" className="mp-rise mb-2 text-[13px] leading-snug text-coral">
-          {error}
-        </p>
-      )}
-
       {/* ---- the messages ---- */}
       <div className="min-h-0 flex-1 pb-3">
+        {hasEarlier && (
+          <div className="flex justify-center">
+            <button
+              type="button"
+              disabled={loadingEarlier}
+              onClick={() => void showEarlier()}
+              className="min-h-11 rounded-full border border-line px-4 text-[12px] font-semibold text-muted transition-colors hover:text-text disabled:opacity-50"
+            >
+              {loadingEarlier ? 'Loading…' : 'Show earlier messages'}
+            </button>
+          </div>
+        )}
         {messages === undefined ? (
-          <p className="py-10 text-center text-[13px] text-muted">Loading…</p>
+          error ? (
+            // A failed first load used to sit on "Loading…" for good.
+            <div className="py-10 text-center">
+              <p role="alert" className="text-[13px] leading-snug text-coral">
+                {error}
+              </p>
+              <button
+                type="button"
+                onClick={() => {
+                  setError(null)
+                  void load()
+                }}
+                className="mt-3 min-h-11 rounded-full border border-teal/40 bg-teal/10 px-5 text-[13px] font-semibold text-teal transition-colors hover:bg-teal/20"
+              >
+                Try again
+              </button>
+            </div>
+          ) : (
+            <p className="py-10 text-center text-[13px] text-muted">Loading…</p>
+          )
         ) : ordered.length === 0 ? (
           <p className="py-10 text-center text-[13px] leading-snug text-muted">
             Nothing here yet. Say the first thing.
@@ -435,7 +689,7 @@ export function ThreadScreen({
                       </p>
                     )}
                     {m.replyTo && (
-                      <p className="mb-1 truncate rounded-lg border-l-2 border-teal/50 bg-surface-2 px-2 py-1 text-[11px] leading-snug text-muted">
+                      <p className="mb-1 truncate rounded-lg border border-teal/25 bg-surface-2 px-2 py-1 text-[11px] leading-snug text-muted">
                         {m.replyTo.deleted ? 'Message deleted' : m.replyTo.preview}
                       </p>
                     )}
@@ -524,8 +778,10 @@ export function ThreadScreen({
                             type="button"
                             disabled={busy}
                             onClick={() =>
-                              void run('Could not react', () =>
-                                toggleMessageReaction(m.id, r.kind),
+                              void run(
+                                'Could not react',
+                                () => toggleMessageReaction(m.id, r.kind),
+                                m.id,
                               )
                             }
                             aria-label={`${r.label}, ${m.reactions[r.kind]}`}
@@ -551,30 +807,34 @@ export function ThreadScreen({
                       {timeLabel(m.createdAt)}
                       {m.shareTitle && m.shareTitle.tmdbId !== null && (
                         <>
-                          {' · '}
+                          {', '}
+                          {/* Small on purpose: the ::after is its 44px tap
+                              target. */}
                           <button
                             type="button"
                             onClick={() =>
                               m.shareTitle?.tmdbId != null &&
                               onOpenTitle(m.shareTitle.tmdbId, m.shareTitle.mediaType)
                             }
-                            className="underline decoration-dotted underline-offset-2 hover:text-teal"
+                            className="relative underline decoration-dotted underline-offset-2 hover:text-teal after:absolute after:left-1/2 after:top-1/2 after:h-11 after:w-11 after:-translate-x-1/2 after:-translate-y-1/2 after:content-['']"
                           >
                             open
                           </button>
                         </>
                       )}
                     </p>
+                    {/* Under the message it is about. Trailing the whole list
+                        put it under their reply. */}
+                    {m.id === myLast?.id && seenBy.length > 0 && (
+                      <p className="mt-0.5 px-1 text-right font-mono text-[9px] uppercase tracking-[0.14em] text-muted">
+                        Seen{isGroupish ? ` by ${seenBy.length}` : ''}
+                      </p>
+                    )}
                   </div>
                 </div>
               </div>
             )
           })
-        )}
-        {seenBy.length > 0 && typers.size === 0 && (
-          <p className="mt-1 pr-1 text-right font-mono text-[9px] uppercase tracking-[0.14em] text-muted">
-            Seen{isGroupish ? ` by ${seenBy.length}` : ''}
-          </p>
         )}
         {typers.size > 0 && (
           <p className="mt-2 flex items-center gap-1.5 px-1 text-[12px] italic text-muted">
@@ -593,6 +853,11 @@ export function ThreadScreen({
 
       {/* ---- composer ---- */}
       <div className="sticky bottom-0 -mx-5 border-t border-line/50 bg-bg/90 px-5 pb-safe pt-3 backdrop-blur-md">
+        {notice && (
+          <p role="status" className="mb-2 text-[12px] leading-snug text-teal">
+            {notice}
+          </p>
+        )}
         {termsOk === false ? (
           // The house rules, shown BEFORE the first message rather than as a
           // rejected send (App Review 1.2: zero-tolerance agreement).
@@ -620,7 +885,7 @@ export function ThreadScreen({
         ) : (
         <>
         {replyTo && (
-          <div className="mb-2 flex items-center gap-2 rounded-xl border-l-2 border-teal/50 bg-surface-2 px-2.5 py-1.5">
+          <div className="mb-2 flex items-center gap-2 rounded-xl border border-teal/25 bg-surface-2 px-2.5 py-1.5">
             <span className="min-w-0 flex-1 truncate text-[11px] leading-snug text-muted">
               Replying to{' '}
               <span className="font-semibold">
@@ -641,11 +906,13 @@ export function ThreadScreen({
           </div>
         )}
         <div className="flex items-end gap-1.5">
+          {/* Never disabled: that drops focus, which closes the keyboard
+              between messages. */}
           <textarea
+            ref={fieldRef}
             rows={1}
             maxLength={4000}
             value={body}
-            disabled={busy}
             aria-label="Write a message"
             placeholder="Message…"
             onChange={(e) => {
@@ -661,9 +928,11 @@ export function ThreadScreen({
           />
           <button
             type="button"
+            // The tap must not take focus from the field, for the same reason.
+            onMouseDown={(e) => e.preventDefault()}
             onClick={() => void handleSend()}
             disabled={busy || body.trim().length === 0}
-            className="shrink-0 rounded-full border border-teal/40 bg-teal/10 px-4 py-2 text-[12px] font-semibold text-teal transition-colors hover:bg-teal/20 disabled:opacity-50"
+            className="min-h-11 shrink-0 rounded-full border border-teal/40 bg-teal/10 px-4 py-2 text-[12px] font-semibold text-teal transition-colors hover:bg-teal/20 disabled:opacity-50"
           >
             {busy ? 'Sending…' : 'Send'}
           </button>
@@ -673,17 +942,10 @@ export function ThreadScreen({
       </div>
 
       {/* ---- message actions ---- */}
+      {/* Through the app's Sheet, which holds focus and closes on Escape or
+          a tap outside. */}
       {actionFor && (
-        <div
-          className="fixed inset-0 z-50 flex items-end justify-center bg-bg/70 backdrop-blur-sm"
-          onClick={closeSheet}
-        >
-          <div
-            role="dialog"
-            aria-label="Message options"
-            className="mp-card w-full max-w-[480px] rounded-t-[26px] px-5 pb-safe pt-5"
-            onClick={(e) => e.stopPropagation()}
-          >
+        <Sheet label="Message options" onClose={closeSheet}>
             <div className="flex flex-wrap justify-center gap-2">
               {REACTIONS.map((r) => (
                 <button
@@ -693,7 +955,7 @@ export function ThreadScreen({
                   onClick={() => {
                     const id = actionFor.id
                     closeSheet()
-                    void run('Could not react', () => toggleMessageReaction(id, r.kind))
+                    void run('Could not react', () => toggleMessageReaction(id, r.kind), id)
                   }}
                   aria-label={r.label}
                   className={`grid h-11 w-11 place-items-center rounded-full border text-[20px] transition-colors disabled:opacity-50 ${
@@ -709,39 +971,73 @@ export function ThreadScreen({
 
             {confirmKind ? (
               <div className="mt-4 rounded-2xl border border-coral/30 bg-coral/5 p-4">
-                <p className="text-[13px] leading-snug text-muted">
-                  {confirmKind === 'delete'
-                    ? 'Delete your message? The words go; a reply to it keeps its place.'
-                    : 'Report this message? It goes to review, and in a one-to-one chat it is hidden from you straight away.'}
-                </p>
+                {confirmKind === 'block' ? (
+                  <>
+                    <p className="text-[13px] font-semibold leading-snug text-coral">
+                      Block {actionFor.senderName}?
+                    </p>
+                    <p className="mt-1.5 text-[12px] leading-snug text-muted">{BLOCK_COPY}</p>
+                  </>
+                ) : (
+                  <p className="text-[13px] leading-snug text-muted">
+                    {confirmKind === 'delete'
+                      ? 'Delete your message? The words go; a reply to it keeps its place.'
+                      : 'Report this message? It goes to review, and in a one-to-one chat it is hidden from you straight away.'}
+                  </p>
+                )}
                 <div className="mt-3 flex items-center gap-2">
                   <button
                     type="button"
                     onClick={() => setConfirmKind(null)}
-                    className="flex-1 rounded-full border border-line py-2 text-[12px] font-semibold text-muted"
+                    className="min-h-11 flex-1 rounded-full border border-line py-2 text-[12px] font-semibold text-muted"
                   >
-                    Keep it
+                    {confirmKind === 'block' ? 'Cancel' : 'Keep it'}
                   </button>
                   <button
                     type="button"
                     disabled={busy}
                     onClick={() => {
-                      const id = actionFor.id
+                      const { id, senderId } = actionFor
                       const kind = confirmKind
                       closeSheet()
-                      void run(
-                        kind === 'delete' ? 'Could not delete that' : 'Could not report that',
-                        () => (kind === 'delete' ? deleteMessage(id) : reportMessage(id, null)),
-                      )
+                      if (kind === 'block') {
+                        blockSender(senderId)
+                      } else if (kind === 'delete') {
+                        void run('Could not delete that', () => deleteMessage(id), id)
+                      } else {
+                        void run(
+                          'Could not report that',
+                          async () => {
+                            await reportMessage(id, null)
+                            setNotice('Reported. It goes to review.')
+                          },
+                          id,
+                        )
+                      }
                     }}
-                    className="flex-1 rounded-full bg-coral/90 py-2 text-[12px] font-bold text-bg disabled:opacity-50"
+                    className="min-h-11 flex-1 rounded-full bg-coral/90 py-2 text-[12px] font-bold text-bg disabled:opacity-50"
                   >
-                    {confirmKind === 'delete' ? 'Delete' : 'Report'}
+                    {confirmKind === 'delete' ? 'Delete' : confirmKind === 'block' ? 'Block' : 'Report'}
                   </button>
                 </div>
               </div>
             ) : (
               <div className="mt-4 divide-y divide-line/50">
+                {/* Tapping the card opens these actions, so the film gets
+                    the first row. */}
+                {actionFor.shareTitle && actionFor.shareTitle.tmdbId !== null && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const share = actionFor.shareTitle
+                      closeSheet()
+                      if (share?.tmdbId != null) onOpenTitle(share.tmdbId, share.mediaType)
+                    }}
+                    className="min-h-11 w-full truncate py-3 text-left text-[14px] font-medium transition-colors active:text-teal"
+                  >
+                    Open {actionFor.shareTitle.name}
+                  </button>
+                )}
                 <button
                   type="button"
                   onClick={() => {
@@ -761,25 +1057,35 @@ export function ThreadScreen({
                     Delete
                   </button>
                 ) : (
-                  <button
-                    type="button"
-                    onClick={() => setConfirmKind('report')}
-                    className="w-full py-3 text-left text-[14px] font-medium text-coral"
-                  >
-                    Report
-                  </button>
+                  <>
+                    <button
+                      type="button"
+                      onClick={() => setConfirmKind('report')}
+                      className="w-full py-3 text-left text-[14px] font-medium text-coral"
+                    >
+                      Report
+                    </button>
+                    {/* Without this, blocking someone in a group chat meant
+                        opening a direct chat with them first. */}
+                    <button
+                      type="button"
+                      onClick={() => setConfirmKind('block')}
+                      className="min-h-11 w-full truncate py-3 text-left text-[14px] font-medium text-coral"
+                    >
+                      Block {actionFor.senderName}
+                    </button>
+                  </>
                 )}
                 <button
                   type="button"
-                  onClick={closeSheet}
+                  data-sheet-close
                   className="w-full py-3 text-left text-[14px] font-medium text-muted"
                 >
                   Cancel
                 </button>
               </div>
             )}
-          </div>
-        </div>
+        </Sheet>
       )}
     </div>
   )

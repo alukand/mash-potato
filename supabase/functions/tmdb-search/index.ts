@@ -157,13 +157,20 @@ async function handleSearch(body: Record<string, unknown>, apiKey: string): Prom
   const data = (await res.json()) as { results?: TmdbListItem[] }
   const results = data.results ?? []
   const streaming = streamingOf(body.streaming)
-  if (!streaming) return json({ results: results.slice(0, 8).map(mapListItem) })
+  // How many to hand back: up to a full TMDB page when the caller asks
+  // (Discover's grid shows them all). An app version that sends no limit
+  // gets the short list its dropdowns were built for.
+  const limit =
+    typeof body.limit === 'number' && Number.isFinite(body.limit)
+      ? Math.min(20, Math.max(1, Math.floor(body.limit)))
+      : 8
+  if (!streaming) return json({ results: results.slice(0, limit).map(mapListItem) })
 
   const candidates = results.slice(0, STREAMING_SEARCH_CHECKS)
   const keep = await Promise.all(
     candidates.map((r) => onServices(mediaType, r.id, streaming, apiKey).catch(() => false)),
   )
-  return json({ results: candidates.filter((_, i) => keep[i]).slice(0, 8).map(mapListItem) })
+  return json({ results: candidates.filter((_, i) => keep[i]).slice(0, limit).map(mapListItem) })
 }
 
 // ---- op: browse (list shelves: trending / popular / top rated / new) ------
@@ -412,7 +419,8 @@ async function handleDiscover(body: Record<string, unknown>, apiKey: string): Pr
     params.with_genres = filters.genreIds.join(',')
   }
   // with_people matches cast OR crew, so one control covers actors + directors.
-  if (typeof filters.personId === 'number') {
+  // Films only: TMDB's TV discover has no people filter and ignores it.
+  if (typeof filters.personId === 'number' && mediaType === 'movie') {
     params.with_people = String(filters.personId)
   }
   if (typeof filters.year === 'number') {
@@ -494,7 +502,14 @@ async function handleProviders(body: Record<string, unknown>, apiKey: string): P
   const data = (await res.json()) as {
     results?: Record<
       string,
-      { link?: string; flatrate?: TmdbProvider[]; rent?: TmdbProvider[]; buy?: TmdbProvider[]; free?: TmdbProvider[] }
+      {
+        link?: string
+        flatrate?: TmdbProvider[]
+        rent?: TmdbProvider[]
+        buy?: TmdbProvider[]
+        free?: TmdbProvider[]
+        ads?: TmdbProvider[]
+      }
     >
   }
   const forRegion = data.results?.[region] ?? (region !== 'US' ? data.results?.US : undefined)
@@ -502,7 +517,13 @@ async function handleProviders(body: Record<string, unknown>, apiKey: string): P
   return json({
     providers: {
       link: forRegion.link ?? null,
-      stream: mapProviders([...(forRegion.flatrate ?? []), ...(forRegion.free ?? [])]),
+      // The same three kinds Discover's Stream filter matches
+      // (MONETIZATION_TYPES), so a title found there lists that service here.
+      stream: mapProviders([
+        ...(forRegion.flatrate ?? []),
+        ...(forRegion.free ?? []),
+        ...(forRegion.ads ?? []),
+      ]),
       rent: mapProviders(forRegion.rent),
       buy: mapProviders(forRegion.buy),
     },

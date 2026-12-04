@@ -39,7 +39,7 @@ export function PosterResultGrid({ results, onOpenTitle }: PosterResultGridProps
             )}
           </div>
           <p className="mp-poster-title mt-2 line-clamp-2 text-[12px] font-medium leading-snug">{r.name}</p>
-          <p className="font-mono text-[10px] text-muted">{r.year ?? '—'}</p>
+          <p className="font-mono text-[10px] text-muted">{r.year ?? '\u00A0'}</p>
         </button>
       ))}
     </div>

@@ -49,6 +49,7 @@ import { RewardsScreen } from './screens/RewardsScreen'
 import { TokenToast } from './components/Tokens'
 import { OpenGroups } from './components/OpenGroups'
 import { pruneScoreDrafts } from './lib/scoreDraft'
+import { holdScroll } from './lib/scrollRestore'
 
 /** One empty list for every "not loaded yet", so effects keyed on it rest. */
 const NO_MEMBERS: MemberInfo[] = []
@@ -448,44 +449,7 @@ function App() {
   }
   function restoreScroll(y: number) {
     stopRestoreRef.current?.()
-    if (y <= 0) {
-      window.scrollTo(0, 0)
-      return
-    }
-    const started = performance.now()
-    let frame = 0
-    let steadySince = 0
-    let lastHeight = 0
-    const stop = () => {
-      cancelAnimationFrame(frame)
-      window.removeEventListener('touchstart', stop)
-      window.removeEventListener('pointerdown', stop)
-      window.removeEventListener('wheel', stop)
-      window.removeEventListener('keydown', stop)
-      if (stopRestoreRef.current === stop) stopRestoreRef.current = null
-    }
-    const step = () => {
-      const now = performance.now()
-      const height = document.documentElement.scrollHeight
-      if (height - window.innerHeight >= y) {
-        if (Math.abs(window.scrollY - y) > 1) window.scrollTo(0, y)
-        if (height !== lastHeight || steadySince === 0) steadySince = now
-      }
-      lastHeight = height
-      // Done once it has sat there on a steady page for a beat, or the page
-      // never grew that tall.
-      if ((steadySince > 0 && now - steadySince > 500) || now - started > 2500) {
-        stop()
-        return
-      }
-      frame = requestAnimationFrame(step)
-    }
-    window.addEventListener('touchstart', stop, { passive: true })
-    window.addEventListener('pointerdown', stop, { passive: true })
-    window.addEventListener('wheel', stop, { passive: true })
-    window.addEventListener('keydown', stop)
-    stopRestoreRef.current = stop
-    frame = requestAnimationFrame(step)
+    stopRestoreRef.current = holdScroll(y)
   }
 
   // A push about a group this device has not heard of yet (you were added a
@@ -746,6 +710,7 @@ function App() {
                 onOpenPlaylist={(id) => pushView({ kind: 'playlist', playlistId: id })}
                 onBack={popView}
                 onDeleted={popView}
+                onFindTitles={() => selectTab('discover')}
               />
             )}
             {top.kind === 'messages' && (

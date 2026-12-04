@@ -871,6 +871,10 @@ export function TitleDetailScreen({
                 setInviteOpen(false)
                 onStartedSession(groupId)
               }}
+              onOpenRound={(groupId) => {
+                setInviteOpen(false)
+                onStartedSession(groupId)
+              }}
               onClose={() => setInviteOpen(false)}
             />
           )}

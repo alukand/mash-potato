@@ -51,7 +51,7 @@ export function PosterShelf({ heading, items, onPick }: PosterShelfProps) {
               {item.posterPath ? <img src={posterUrl(item.posterPath, 'w342')} alt="" loading="lazy" className="h-full w-full object-cover" /> : <span aria-hidden className="grid h-full w-full place-items-center bg-teal/20 font-display text-2xl font-semibold text-teal">{item.name.charAt(0)}</span>}
             </div>
             <p className="mp-poster-title mt-2 line-clamp-2 text-[12px] font-medium leading-snug">{item.name}</p>
-            <p className="mt-0.5 font-mono text-[10px] text-muted">{item.year ?? 'Year unavailable'}</p>
+            <p className="mt-0.5 font-mono text-[10px] text-muted">{item.year ?? '\u00A0'}</p>
           </button>
         ))}
       </div>

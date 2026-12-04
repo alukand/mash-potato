@@ -42,11 +42,13 @@ export function StartRound({
   } | null>(null)
   const [pickedGenres, setPickedGenres] = useState<number[] | null>(null)
 
-  const { results, searching } = useTmdbSearch(titleName, typeFilter, !picked)
+  const { results, searching, failed, retry } = useTmdbSearch(titleName, typeFilter, !picked)
   const query = titleName.trim()
   // A search that ran and found nothing: the only time a typed title may
-  // start a round as it stands.
-  const noMatch = !picked && query.length >= 2 && !searching && results.length === 0
+  // start a round as it stands. One that got no answer (`failed`) proved
+  // nothing about the title, so it offers the retry instead.
+  const noMatch =
+    !picked && query.length >= 2 && !searching && !failed && results.length === 0
 
   // Fetch the picked title's genres so the invite sheet can resolve add-ons.
   useEffect(() => {
@@ -236,6 +238,14 @@ export function StartRound({
                 ))}
               </ul>
             )}
+            {failed && (
+              <div role="alert" className="mt-3 px-1 text-[13px] leading-snug text-coral">
+                Search is not responding.
+                <button type="button" onClick={retry} className="min-h-11 px-3 underline">
+                  Try again
+                </button>
+              </div>
+            )}
             {noMatch && (
               <div className="mt-3 flex flex-col gap-3">
                 <p role="status" className="px-1 text-[12px] text-muted">
@@ -314,6 +324,12 @@ export function StartRound({
             setTitleName('')
             setTitleYear('')
             setPicked(null)
+            if (groupId === group.id) onStarted()
+            else onStartedInGroup(groupId)
+          }}
+          onOpenRound={(groupId) => {
+            // The picked title stays in the form: nothing was started.
+            setInvitePayload(null)
             if (groupId === group.id) onStarted()
             else onStartedInGroup(groupId)
           }}

@@ -883,7 +883,9 @@ export async function searchTitles(
   streaming: StreamingFilter | null = null,
 ): Promise<TmdbResult[]> {
   const { data, error } = await supabase.functions.invoke('tmdb-search', {
-    body: { op: 'search', query, mediaType, streaming: streamingBody(streaming) },
+    // limit: a full TMDB page; each caller trims to what it shows. (The
+    // function answers a request without one with its old short list.)
+    body: { op: 'search', query, mediaType, streaming: streamingBody(streaming), limit: 20 },
   })
   if (error) throw new Error(error.message)
   return (data as { results: TmdbResult[] }).results ?? []
@@ -2150,7 +2152,12 @@ export async function duplicatePlaylist(
     const { error } = await supabase.from('playlist_items').insert(
       source.items.map((item) => ({ playlist_id: newId, title_id: item.titleId })),
     )
-    if (error) throw new Error(error.message)
+    if (error) {
+      // A copy without its titles is not a copy. Take the empty list back
+      // out (best effort) so a retry does not leave a second one behind.
+      await deletePlaylist(newId).catch(() => {})
+      throw new Error(error.message)
+    }
   }
   return newId
 }
@@ -3182,14 +3189,15 @@ function embedOne<T>(value: T | T[] | null | undefined): T | null {
 }
 
 /**
- * One page of a thread, NEWEST FIRST. Pass the oldest createdAt you already
- * hold as `before` to page backwards. Ordering ties break on id, so two
- * messages written in the same transaction cannot hide each other.
+ * One page of a thread, NEWEST FIRST. Pass the oldest message you already
+ * hold as `before` to page backwards. The cursor is (created_at, id), the
+ * same pair the query orders by, so two messages that share a timestamp at a
+ * page edge are neither skipped nor repeated.
  */
 export async function fetchThread(
   conversationId: string,
   userId: string,
-  opts: { limit?: number; before?: string } = {},
+  opts: { limit?: number; before?: { createdAt: string; id: string } } = {},
 ): Promise<MessageEntry[]> {
   let query = supabase
     .from('messages')
@@ -3198,7 +3206,14 @@ export async function fetchThread(
     .order('created_at', { ascending: false })
     .order('id', { ascending: false })
     .limit(opts.limit ?? 40)
-  if (opts.before) query = query.lt('created_at', opts.before)
+  if (opts.before) {
+    // Quoted, because a timestamp carries ':' and '.', which PostgREST
+    // reserves inside an or() filter.
+    const { createdAt, id } = opts.before
+    query = query.or(
+      `created_at.lt."${createdAt}",and(created_at.eq."${createdAt}",id.lt."${id}")`,
+    )
+  }
   const { data, error } = await query
   if (error) throw new Error(error.message)
   const rows = data ?? []

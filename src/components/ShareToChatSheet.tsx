@@ -1,6 +1,6 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { Sheet } from './Sheet'
-import { fetchGroupmates, fetchInbox, sendMessage } from '../lib/api'
+import { fetchGroupmates, fetchInbox, fetchPeopleProfiles, sendMessage } from '../lib/api'
 import type { GroupmateInfo, InboxEntry } from '../lib/api'
 import { colorForGroup, colorForUser } from '../lib/palette'
 import { Avatar } from './avatars'
@@ -30,28 +30,60 @@ export function ShareToChatSheet({
   const [entries, setEntries] = useState<InboxEntry[] | undefined>(undefined)
   const [people, setPeople] = useState<Map<string, GroupmateInfo>>(new Map())
   const [busyId, setBusyId] = useState<string | null>(null)
+  // The chat a send just landed in: its row says so for a beat, then the
+  // sheet closes through onSent.
+  const [sentId, setSentId] = useState<string | null>(null)
+  const closeTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [note, setNote] = useState('')
+  // Bumped by "Try again" to run the load once more.
+  const [attempt, setAttempt] = useState(0)
 
   useEffect(() => {
     let cancelled = false
     Promise.all([fetchInbox(false), fetchGroupmates().catch(() => [])])
-      .then(([inbox, mates]) => {
-        if (cancelled) return
+      .then(async ([inbox, mates]) => {
         // A pending request you received is not a place to share into.
-        setEntries(inbox.filter((e) => e.requestState === 'accepted'))
-        setPeople(new Map(mates.map((m) => [m.userId, m])))
+        const accepted = inbox.filter((e) => e.requestState === 'accepted')
+        const roster = new Map<string, GroupmateInfo>(mates.map((m) => [m.userId, m]))
+        // An accepted chat can be with someone you share no group with, and
+        // the groupmate roster cannot name them. Fill those in from
+        // public_profile, as Messages does: a row sends on one tap, so it
+        // has to say who it sends to.
+        const strangers = accepted
+          .filter((e) => e.kind === 'dm' && e.otherUserId && !roster.has(e.otherUserId))
+          .map((e) => e.otherUserId as string)
+        if (strangers.length > 0) {
+          const extra = await fetchPeopleProfiles(strangers)
+          for (const [id, p] of extra) {
+            roster.set(id, {
+              userId: id,
+              displayName: p.displayName,
+              avatarKey: p.avatarKey,
+              sharedGroups: [],
+            })
+          }
+        }
+        if (cancelled) return
+        setEntries(accepted)
+        setPeople(roster)
       })
       .catch((err) => {
-        if (!cancelled) {
-          setError(err instanceof Error ? err.message : 'Could not load your chats')
-          setEntries([])
-        }
+        // entries stays undefined: a load that failed is not an empty inbox.
+        if (!cancelled) setError(err instanceof Error ? err.message : 'Could not load your chats')
       })
     return () => {
       cancelled = true
     }
-  }, [])
+  }, [attempt])
+
+  // The close timer must not outlive the sheet.
+  useEffect(
+    () => () => {
+      if (closeTimer.current) clearTimeout(closeTimer.current)
+    },
+    [],
+  )
 
   function nameFor(e: InboxEntry): string {
     if (e.kind === 'dm') {
@@ -60,13 +92,28 @@ export function ShareToChatSheet({
     return e.title ?? 'Chat'
   }
 
+  // A send that landed always ends in onSent, once: when the beat runs out,
+  // or sooner if the sheet is dismissed first.
+  function finish(conversationId: string) {
+    if (closeTimer.current === null) return
+    clearTimeout(closeTimer.current)
+    closeTimer.current = null
+    onSent(conversationId)
+  }
+
   async function share(e: InboxEntry) {
+    // One send per open sheet: every row is disabled while one is in flight
+    // and after it lands, so a double tap cannot send the card twice.
+    if (busyId !== null || sentId !== null) return
     setBusyId(e.conversationId)
     setError(null)
     try {
       const target = await resolveShare()
       await sendMessage(e.conversationId, { ...target, body: note.trim() })
-      onSent(e.conversationId)
+      setBusyId(null)
+      setSentId(e.conversationId)
+      // Long enough to read "Sent to {name}" before the sheet goes.
+      closeTimer.current = setTimeout(() => finish(e.conversationId), 900)
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Could not send that')
       setBusyId(null)
@@ -74,7 +121,7 @@ export function ShareToChatSheet({
   }
 
   return (
-    <Sheet label="Send to a chat" onClose={onClose}>
+    <Sheet label="Send to a chat" onClose={sentId !== null ? () => finish(sentId) : onClose}>
       <div className="flex items-start justify-between gap-3">
         <div className="min-w-0">
           <h2 className="font-display text-[20px] font-semibold leading-tight">
@@ -111,7 +158,21 @@ export function ShareToChatSheet({
       )}
 
       {entries === undefined ? (
-        <p className="py-6 text-center text-[13px] text-muted">Loading your chats…</p>
+        error ? (
+          // A failed load is not "No chats yet": offer the load again.
+          <button
+            type="button"
+            onClick={() => {
+              setError(null)
+              setAttempt((n) => n + 1)
+            }}
+            className="mt-3 min-h-11 rounded-full border border-line px-4 text-[13px] font-semibold text-muted transition-colors hover:border-teal/50 hover:text-text"
+          >
+            Try again
+          </button>
+        ) : (
+          <p className="py-6 text-center text-[13px] text-muted">Loading your chats…</p>
+        )
       ) : entries.length === 0 ? (
         <p className="py-6 text-[13px] leading-snug text-muted">
           No chats yet. Every group you are in has one, and you can message
@@ -121,41 +182,56 @@ export function ShareToChatSheet({
         <ul className="mt-3 divide-y divide-line/50">
           {entries.map((e) => {
             const name = nameFor(e)
+            const mark =
+              e.kind === 'group' && e.groupId ? (
+                <GroupMark groupId={e.groupId} name={name} size={34} />
+              ) : e.kind === 'custom' ? (
+                <span
+                  aria-hidden
+                  className="grid h-[34px] w-[34px] shrink-0 place-items-center rounded-full font-display text-[14px] font-semibold text-bg"
+                  style={{ backgroundColor: colorForGroup(e.conversationId) }}
+                >
+                  {name.charAt(0).toUpperCase()}
+                </span>
+              ) : (
+                <Avatar
+                  avatarKey={e.otherUserId ? (people.get(e.otherUserId)?.avatarKey ?? null) : null}
+                  displayName={name}
+                  color={colorForUser(e.otherUserId ?? e.conversationId)}
+                  size={34}
+                />
+              )
             return (
               <li key={e.conversationId}>
-                <button
-                  type="button"
-                  disabled={busyId !== null}
-                  onClick={() => void share(e)}
-                  className="group flex w-full items-center gap-3 py-3 text-left transition-colors active:bg-surface-2 disabled:opacity-50"
-                >
-                  {e.kind === 'group' && e.groupId ? (
-                    <GroupMark groupId={e.groupId} name={name} size={34} />
-                  ) : e.kind === 'custom' ? (
+                {sentId === e.conversationId ? (
+                  // The send landed, so this row is the receipt and no longer
+                  // a button: a disabled row dims, which would mute the
+                  // confirmation, and a status inside a button is not read out.
+                  <div className="flex w-full items-center gap-3 py-3">
+                    {mark}
                     <span
-                      aria-hidden
-                      className="grid h-[34px] w-[34px] shrink-0 place-items-center rounded-full font-display text-[14px] font-semibold text-bg"
-                      style={{ backgroundColor: colorForGroup(e.conversationId) }}
+                      role="status"
+                      className="min-w-0 flex-1 truncate text-[15px] font-semibold text-teal"
                     >
-                      {name.charAt(0).toUpperCase()}
+                      Sent to {name}
                     </span>
-                  ) : (
-                    <Avatar
-                      avatarKey={
-                        e.otherUserId ? (people.get(e.otherUserId)?.avatarKey ?? null) : null
-                      }
-                      displayName={name}
-                      color={colorForUser(e.otherUserId ?? e.conversationId)}
-                      size={34}
-                    />
-                  )}
-                  <span className="min-w-0 flex-1 truncate text-[15px] font-semibold">
-                    {name}
-                  </span>
-                  <span className="shrink-0 font-mono text-[10px] uppercase tracking-wide text-teal">
-                    {busyId === e.conversationId ? 'Sending…' : 'Send'}
-                  </span>
-                </button>
+                  </div>
+                ) : (
+                  <button
+                    type="button"
+                    disabled={busyId !== null || sentId !== null}
+                    onClick={() => void share(e)}
+                    className="group flex w-full items-center gap-3 py-3 text-left transition-colors active:bg-surface-2 disabled:opacity-50"
+                  >
+                    {mark}
+                    <span className="min-w-0 flex-1 truncate text-[15px] font-semibold">
+                      {name}
+                    </span>
+                    <span className="shrink-0 font-mono text-[10px] uppercase tracking-wide text-teal">
+                      {busyId === e.conversationId ? 'Sending…' : 'Send'}
+                    </span>
+                  </button>
+                )}
               </li>
             )
           })}

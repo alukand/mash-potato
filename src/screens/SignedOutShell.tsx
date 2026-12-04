@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { Logo } from '../components/Logo'
 import { Mascot } from '../components/Mascot'
 import { AuthScreen } from './AuthScreen'
@@ -7,6 +7,7 @@ import { TitleDetailScreen } from './TitleDetailScreen'
 import { OpenGroups } from '../components/OpenGroups'
 import { CtaButton } from '../components/ui'
 import { getAuthLinkError } from '../lib/authLinks'
+import { holdScroll } from '../lib/scrollRestore'
 import type { TitlePart } from '../lib/titleParts'
 
 // App Store guideline 5.1.1(v): an app may require an account for
@@ -29,6 +30,11 @@ type View =
 export function SignedOutShell() {
   const [authOpen, setAuthOpen] = useState(() => getAuthLinkError() !== null)
   const [view, setView] = useState<View>({ kind: 'discover' })
+  // Where Discover was scrolled when a title opened, so Back returns there
+  // (Discover keeps its own results; see its memo).
+  const discoverScrollRef = useRef(0)
+  const stopRestoreRef = useRef<(() => void) | null>(null)
+  useEffect(() => () => stopRestoreRef.current?.(), [])
 
   useEffect(() => {
     const onError = () => setAuthOpen(true)
@@ -74,6 +80,8 @@ export function SignedOutShell() {
             <DiscoverScreen
               userId={null}
               onOpenTitle={(tmdbId, mediaType) => {
+                stopRestoreRef.current?.()
+                discoverScrollRef.current = window.scrollY
                 setView({ kind: 'title', tmdbId, mediaType })
                 window.scrollTo(0, 0)
               }}
@@ -109,7 +117,8 @@ export function SignedOutShell() {
                       }
                     : { kind: 'discover' },
                 )
-                window.scrollTo(0, 0)
+                if (part) window.scrollTo(0, 0)
+                else stopRestoreRef.current = holdScroll(discoverScrollRef.current)
               }}
               onStartedSession={() => setAuthOpen(true)}
             />

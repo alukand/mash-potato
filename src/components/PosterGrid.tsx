@@ -31,7 +31,8 @@ export function PosterGrid({ items, onOpenTitle, onRemove }: PosterGridProps) {
               type="button"
               onClick={() => onRemove(it.titleId)}
               aria-label={`Remove ${it.name}`}
-              className="absolute -right-1.5 -top-1.5 z-10 grid h-7 w-7 place-items-center rounded-full bg-coral text-bg shadow-[0_6px_16px_-6px_rgba(0,0,0,0.8)] transition-transform active:scale-90"
+              // hit area only: the badge keeps its 28px look, the reach grows to 44px
+              className="absolute -right-1.5 -top-1.5 z-10 grid h-7 w-7 place-items-center rounded-full bg-coral text-bg shadow-[0_6px_16px_-6px_rgba(0,0,0,0.8)] transition-transform before:absolute before:-inset-2 before:content-[''] active:scale-90"
             >
               <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.6" strokeLinecap="round" aria-hidden>
                 <path d="M6 6l12 12M18 6 6 18" />
@@ -65,7 +66,7 @@ export function PosterGrid({ items, onOpenTitle, onRemove }: PosterGridProps) {
               )}
             </div>
             <p className="mp-poster-title mt-2 line-clamp-2 text-[12px] font-medium leading-snug">{it.name}</p>
-            <p className="font-mono text-[10px] text-muted">{it.year ?? '—'}</p>
+            <p className="font-mono text-[10px] text-muted">{it.year ?? '\u00A0'}</p>
           </button>
         </div>
       ))}
