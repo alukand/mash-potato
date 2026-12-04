@@ -6,8 +6,11 @@
 # and checks four things, in order:
 #   1. the process is still alive (a launch crash is exit code 1),
 #   2. Capacitor loaded the web app and the web app reached the native bridge,
-#   3. a custom-scheme URL opened while the app is running reaches JavaScript,
+#   3. a custom-scheme URL opened while the app is running reaches JavaScript
+#      (SKIP, not pass, when iOS asks "Open in ...?": nobody is there to tap),
 #   4. the process is still alive after that.
+# It also prints what is on the simulator's screen as text, read from a
+# screenshot by scripts/ios-screen-text.swift.
 #
 # Why this exists: build 44 passed every build step and then died the moment
 # it was opened on a phone (Xcode 27 and the UIScene lifecycle). A green build
@@ -24,6 +27,7 @@ OUT="${LAUNCH_CHECK_OUT:-build/launch-check}"
 DERIVED="${LAUNCH_CHECK_DERIVED:-build/launch-check-derived}"
 BOOT_WAIT="${LAUNCH_CHECK_WAIT:-90}" # seconds to wait for the web app
 
+HERE="$(cd "$(dirname "$0")" && pwd)"
 mkdir -p "$OUT"
 LOG="$OUT/app-console.log"
 : > "$LOG"
@@ -158,6 +162,14 @@ crash_notes() {
   tail -n 30 "$LOG"
 }
 
+# What the simulator is showing, as text: takes a screenshot and has the
+# Mac's text recognition read it. Best effort. Empty output means the reader
+# failed (see screen-text.log), not that the screen is blank.
+screen_text() {
+  xcrun simctl io "$UDID" screenshot "$1" > /dev/null 2>&1
+  xcrun swift "$HERE/ios-screen-text.swift" "$1" 2>> "$OUT/screen-text.log"
+}
+
 say "Launching $BUNDLE_ID"
 # --console-pty gives the app a terminal, and NSUnbufferedIO asks Foundation
 # not to buffer stdout, so the app's console arrives as it is written.
@@ -193,7 +205,6 @@ for i in $(seq 1 "$BOOT_WAIT"); do
     break
   fi
 done
-xcrun simctl io "$UDID" screenshot "$OUT/launch.png" > /dev/null 2>&1
 
 if ! alive; then
   crash_notes
@@ -213,32 +224,59 @@ if [ "$READY" != 1 ] || ! grep -q 'Loading app at' "$LOG"; then
 fi
 echo "PASS (2/4): Capacitor loaded the web app and JavaScript reached the bridge."
 
+sleep 8 # let the first screen paint
+say "On screen after launch"
+SCREEN="$(screen_text "$OUT/launch.png")"
+if [ -n "$SCREEN" ]; then
+  echo "$SCREEN" | head -n 24 | cut -c1-120
+else
+  echo "(could not read the screen; the picture is $OUT/launch.png)"
+fi
+
 # 3: a URL opened while running. Under the scene lifecycle this arrives at
 # SceneDelegate, which hands it to Capacitor; before, at AppDelegate.
+# iOS may first ask "Open in ...?", and an unattended simulator has nobody to
+# tap Open. That is reported as SKIP, not as a pass and not as a failure.
+say "Opening a link"
 PROBE="$URL_SCHEME://launch-check-$RANDOM"
+URL_NOTE=""
 xcrun simctl openurl "$UDID" "$PROBE"
 DELIVERED=0
-for i in $(seq 1 20); do
+for i in $(seq 1 12); do
   sleep 1
   if grep 'TO JS' "$LOG" | grep -q "${PROBE##*//}"; then
     DELIVERED=1
     break
   fi
 done
-xcrun simctl io "$UDID" screenshot "$OUT/after-url.png" > /dev/null 2>&1
-if [ "$DELIVERED" != 1 ]; then
+AFTER="$(screen_text "$OUT/after-url.png")"
+if [ "$DELIVERED" = 1 ]; then
+  echo "PASS (3/4): an opened URL reached JavaScript."
+elif echo "$AFTER" | grep -q -i -E 'open in|open this page in'; then
+  URL_NOTE=" (link delivery NOT checked: iOS asked for confirmation)"
+  echo "SKIP (3/4): iOS is asking whether to open the link in the app, and nobody is"
+  echo "here to tap Open. On screen:"
+  echo "$AFTER" | grep -i -E -A3 'open in|open this page in' | head -n 5 | cut -c1-120 | sed 's/^/    /'
+  echo "Link delivery (appUrlOpen, App.getLaunchUrl) is a phone check."
+else
+  say "On screen after the link was opened"
+  if [ -n "$AFTER" ]; then echo "$AFTER" | head -n 24 | cut -c1-120; else echo "(could not read the screen)"; fi
+  say "System log lines about the link"
+  xcrun simctl spawn "$UDID" log show --last 1m --style compact \
+    --predicate 'eventMessage CONTAINS[c] "launch-check" OR eventMessage CONTAINS[c] "openURL"' 2>/dev/null |
+    cut -c1-400 | tail -n 12
   say "App console"
   tail -n 40 "$LOG"
   echo
-  echo "FAIL (3/4): $PROBE was opened but never reached JavaScript (appUrlOpen)."
+  echo "FAIL (3/4): $PROBE was opened but never reached JavaScript (appUrlOpen),"
+  echo "and iOS is not showing a confirmation prompt that would explain it."
   exit 3
 fi
-echo "PASS (3/4): an opened URL reached JavaScript."
 
 if ! alive; then
   crash_notes
   echo
-  echo "FAIL (4/4): the app died after the URL was opened."
+  echo "FAIL (4/4): the app died after the link was opened."
   exit 1
 fi
 echo "PASS (4/4): still running."
@@ -246,4 +284,4 @@ echo "PASS (4/4): still running."
 say "App console (first lines)"
 head -n 40 "$LOG" | cut -c1-300
 echo
-echo "LAUNCH CHECK PASSED"
+echo "LAUNCH CHECK PASSED$URL_NOTE"
