@@ -6,11 +6,16 @@
 # and checks four things, in order:
 #   1. the process is still alive (a launch crash is exit code 1),
 #   2. Capacitor loaded the web app and the web app reached the native bridge,
-#   3. a custom-scheme URL opened while the app is running reaches JavaScript
-#      (SKIP, not pass, when iOS asks "Open in ...?": nobody is there to tap),
+#   3. a custom-scheme URL opened while the app is running reaches JavaScript,
 #   4. the process is still alive after that.
 # It also prints what is on the simulator's screen as text, read from a
 # screenshot by scripts/ios-screen-text.swift.
+#
+# About 3: a simulator asks "Open in <app>?" before it hands over a
+# custom-scheme URL that `simctl openurl` opened, and an unattended run has
+# nobody to tap Open. The script approves the scheme for this simulator first
+# (approve_scheme below), which is what Expo's tooling does. If the prompt
+# shows anyway, 3 is reported as SKIP: not a pass, not a failure.
 #
 # Why this exists: build 44 passed every build step and then died the moment
 # it was opened on a phone (Xcode 27 and the UIScene lifecycle). A green build
@@ -108,6 +113,22 @@ if [ -z "$UDID" ]; then
   exit 4
 fi
 
+# ---- let this simulator open the app's links without asking ----
+# Without this, check 3 can never pass unattended: iOS shows "Open in
+# <app>?" and waits for a tap. The approval lives in the simulator's own
+# preferences, keyed "<who opened it>--><scheme>", and only covers URLs that
+# simctl openurl opens. Apple does not document it; if a future iOS ignores
+# it, check 3 reports SKIP (the prompt is read off the screen).
+approve_scheme() {
+  local scheme domain=com.apple.launchservices.schemeapproval
+  scheme="$(printf '%s' "$URL_SCHEME" | tr '[:upper:]' '[:lower:]')"
+  xcrun simctl spawn "$UDID" defaults write "$domain" \
+    "com.apple.CoreSimulator.CoreSimulatorBridge-->$scheme" -string "$BUNDLE_ID" 2>&1
+  xcrun simctl spawn "$UDID" defaults read "$domain" 2>&1 | head -n 6
+}
+say "Approving $URL_SCHEME:// links for this simulator"
+approve_scheme
+
 # ---- build the Debug app for that simulator ----
 # Debug, because debug.xcconfig turns on Capacitor's console logging, which is
 # what steps 2 and 3 read. No signing: a simulator build needs none.
@@ -164,10 +185,15 @@ crash_notes() {
 
 # What the simulator is showing, as text: takes a screenshot and has the
 # Mac's text recognition read it. Best effort. Empty output means the reader
-# failed (see screen-text.log), not that the screen is blank.
+# failed, not that the screen is blank; why_no_screen_text says why.
 screen_text() {
-  xcrun simctl io "$UDID" screenshot "$1" > /dev/null 2>&1
+  : > "$OUT/screen-text.log"
+  xcrun simctl io "$UDID" screenshot "$1" >> "$OUT/screen-text.log" 2>&1
   xcrun swift "$HERE/ios-screen-text.swift" "$1" 2>> "$OUT/screen-text.log"
+}
+why_no_screen_text() {
+  echo "(could not read the screen; the picture is $1. The reader said:)"
+  grep -v -E '^(Wrote screenshot|Detected file type)' "$OUT/screen-text.log" | tail -n 8 | cut -c1-300 | sed 's/^/    /'
 }
 
 say "Launching $BUNDLE_ID"
@@ -230,13 +256,12 @@ SCREEN="$(screen_text "$OUT/launch.png")"
 if [ -n "$SCREEN" ]; then
   echo "$SCREEN" | head -n 24 | cut -c1-120
 else
-  echo "(could not read the screen; the picture is $OUT/launch.png)"
+  why_no_screen_text "$OUT/launch.png"
 fi
 
 # 3: a URL opened while running. Under the scene lifecycle this arrives at
 # SceneDelegate, which hands it to Capacitor; before, at AppDelegate.
-# iOS may first ask "Open in ...?", and an unattended simulator has nobody to
-# tap Open. That is reported as SKIP, not as a pass and not as a failure.
+# The scheme was approved above, so iOS should hand it over without asking.
 say "Opening a link"
 PROBE="$URL_SCHEME://launch-check-$RANDOM"
 URL_NOTE=""
@@ -260,7 +285,7 @@ elif echo "$AFTER" | grep -q -i -E 'open in|open this page in'; then
   echo "Link delivery (appUrlOpen, App.getLaunchUrl) is a phone check."
 else
   say "On screen after the link was opened"
-  if [ -n "$AFTER" ]; then echo "$AFTER" | head -n 24 | cut -c1-120; else echo "(could not read the screen)"; fi
+  if [ -n "$AFTER" ]; then echo "$AFTER" | head -n 24 | cut -c1-120; else why_no_screen_text "$OUT/after-url.png"; fi
   say "System log lines about the link"
   xcrun simctl spawn "$UDID" log show --last 1m --style compact \
     --predicate 'eventMessage CONTAINS[c] "launch-check" OR eventMessage CONTAINS[c] "openURL"' 2>/dev/null |
@@ -269,7 +294,11 @@ else
   tail -n 40 "$LOG"
   echo
   echo "FAIL (3/4): $PROBE was opened but never reached JavaScript (appUrlOpen),"
-  echo "and iOS is not showing a confirmation prompt that would explain it."
+  if [ -n "$AFTER" ]; then
+    echo "and iOS is not showing a confirmation prompt that would explain it."
+  else
+    echo "and the screen could not be read, so a confirmation prompt cannot be ruled out."
+  fi
   exit 3
 fi
 
