@@ -32,7 +32,15 @@ workflows:
       groups:
         - mashpotato_env
       node: 22 # Capacitor 8 CLI requires Node >= 22
-      xcode: latest
+      # Pinned, not "latest". Codemagic moved "latest" to Xcode 27, and the
+      # iOS 27 SDK refuses to launch an app that has not adopted the UIScene
+      # lifecycle ("UIScene life cycle is required for apps built with this
+      # SDK"): build 44 (Xcode 27.2) crashed at launch that way. This project
+      # is still on the app-delegate lifecycle (ios/App/App/AppDelegate.swift,
+      # no UIApplicationSceneManifest in Info.plist). 26.6 is Codemagic's last
+      # Xcode 26 image. Do not raise this until the app has a SceneDelegate
+      # (Capacitor 8.5+ ships the support); see CLAUDE.md, "Current state".
+      xcode: 26.6
       # Capacitor 8 uses Swift Package Manager, not CocoaPods — no pods step.
     scripts:
       - name: Install npm dependencies

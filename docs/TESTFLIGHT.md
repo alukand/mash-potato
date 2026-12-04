@@ -12,6 +12,15 @@ together**, and the **Apple / Codemagic account steps** only you can do.
 - Branded icon source at `resources/icon.svg` (see `resources/README.md`).
 - `.env.production` points at the hosted Supabase project.
 
+## Xcode version (2026-12-04)
+
+`codemagic.yaml` pins `xcode: 26.6`. With `latest` (Xcode 27.2) the build
+passes every step and the app then crashes the moment it is opened: the iOS 27
+SDK will not launch an app without the UIScene lifecycle, and this project
+still uses the app-delegate lifecycle. Keep the pin until the app has a
+SceneDelegate and a scene manifest (Capacitor 8.5 or later), tested on
+TestFlight.
+
 ## Release versions (2026-09-08)
 
 The next iOS release is **1.1.0**, set as `MARKETING_VERSION` in both Debug and

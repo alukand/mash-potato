@@ -986,6 +986,19 @@ Behaviour the 2026-12-04 pass added. Each is a rule, not a nicety.
     seasons and episodes, the redrawn share card, join requests, follows,
     round games, the sliced-potato icon, and genre rubrics. Added
     2026-10-04: Discover's Where to watch filter.
+- **Xcode is pinned to 26.6 in `codemagic.yaml` (2026-12-04), on purpose.**
+  Build 44 was the first made after Codemagic moved `latest` to Xcode 27
+  (27.2), and it crashed at launch on the phone with nothing native changed:
+  the iOS 27 SDK refuses to launch an app that has not adopted the UIScene
+  lifecycle, and this project has no `UIApplicationSceneManifest` and no
+  SceneDelegate (Capacitor 8.4.1's own template has none either). A launch
+  crash straight after a clean build is the toolchain first, not the web
+  bundle: `public/boot.js` turns a JavaScript failure into a "couldn't
+  start" screen, never a crash. Open work, with a date on it: Apple makes
+  the newest Xcode mandatory for uploads each spring, so before then move to
+  Capacitor 8.5 or later, add the SceneDelegate and scene manifest, check
+  email sign-in links, push taps and Save Image on TestFlight, and only then
+  raise the pin.
 - `master` still holds 1.1 without those additions; it deploys the website
   and the web app. The database and functions are ready for it, so it is
   fast-forwarded to `release-1.1` after the TestFlight check and before the
