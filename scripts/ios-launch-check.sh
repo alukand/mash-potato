@@ -30,31 +30,79 @@ LOG="$OUT/app-console.log"
 
 say() { printf '\n== %s ==\n' "$*"; }
 
-# ---- pick a simulator: first iPhone on the newest iOS runtime ----
+# ---- pick simulators: ordinary iPhones on the newest iOS runtime ----
 PICK="$(xcrun simctl list devices available -j | python3 -c '
-import json, sys
+import json, re, sys
 devices = json.load(sys.stdin)["devices"]
 def version(key):
-    tail = key.rsplit(".", 1)[-1]            # ...SimRuntime.iOS-27-2
-    if not tail.startswith("iOS-"):
-        return None
-    return tuple(int(p) for p in tail[4:].split("-") if p.isdigit())
-runtimes = [k for k in devices if version(k) and any(d["name"].startswith("iPhone") for d in devices[k])]
+    # ...SimRuntime.iOS-27-2 is a plain runtime. Skip device-specific ones
+    # (iOS-27-2-iPhone19-4): the check should run on an ordinary iPhone.
+    m = re.fullmatch("iOS-([0-9]+(?:-[0-9]+)*)", key.rsplit(".", 1)[-1])
+    return tuple(int(p) for p in m.group(1).split("-")) if m else None
+def phones(key):
+    return [d for d in devices[key] if d["name"].startswith("iPhone")]
+runtimes = [k for k in devices if version(k) and phones(k)]
 if not runtimes:
     sys.exit(1)
 runtime = max(runtimes, key=version)
-device = [d for d in devices[runtime] if d["name"].startswith("iPhone")][0]
-print(device["udid"] + "|" + runtime.rsplit(".", 1)[-1] + "|" + device["name"])
+for device in phones(runtime)[:3]:
+    print(device["udid"] + "|" + runtime.rsplit(".", 1)[-1] + "|" + device["name"])
 ')"
 if [ -z "$PICK" ]; then
   echo "FATAL: no iPhone simulator is installed on this machine."
   xcrun simctl list devices available | head -n 40
   exit 4
 fi
-UDID="${PICK%%|*}"
-REST="${PICK#*|}"
-say "Simulator: ${REST#*|} on ${REST%%|*} ($UDID)"
+
+booted() {
+  xcrun simctl list devices -j | python3 -c '
+import json, sys
+states = [d["state"] for group in json.load(sys.stdin)["devices"].values() for d in group if d["udid"] == sys.argv[1]]
+sys.exit(0 if states == ["Booted"] else 1)
+' "$1"
+}
+
+# Boot with a time limit, then ask the simulator itself whether it is up.
+boot() {
+  xcrun simctl bootstatus "$1" -b > "$OUT/boot.log" 2>&1 &
+  local pid=$! waited=0
+  while kill -0 "$pid" 2>/dev/null; do
+    sleep 2
+    waited=$((waited + 2))
+    if [ "$waited" -ge 300 ]; then
+      kill "$pid" 2>/dev/null
+      echo "(boot timed out after ${waited}s)"
+      return 1
+    fi
+  done
+  tail -n 2 "$OUT/boot.log"
+  booted "$1"
+}
+
+# ---- boot one of them, before spending time on a build ----
+# A simulator that will not boot is the build machine's problem, not the
+# app's: try the next one, and report it as such (exit 4) if none will.
 xcodebuild -version
+UDID=""
+OLD_IFS="$IFS"
+IFS=$'\n'
+for LINE in $PICK; do
+  IFS="$OLD_IFS"
+  CANDIDATE="${LINE%%|*}"
+  REST="${LINE#*|}"
+  say "Booting ${REST#*|} on ${REST%%|*} ($CANDIDATE)"
+  if boot "$CANDIDATE"; then
+    UDID="$CANDIDATE"
+    break
+  fi
+  echo "(it did not boot; trying the next simulator)"
+  xcrun simctl shutdown "$CANDIDATE" > /dev/null 2>&1
+done
+IFS="$OLD_IFS"
+if [ -z "$UDID" ]; then
+  echo "FATAL: no simulator would boot on this machine. Nothing was learned about the app."
+  exit 4
+fi
 
 # ---- build the Debug app for that simulator ----
 # Debug, because debug.xcconfig turns on Capacitor's console logging, which is
@@ -75,9 +123,8 @@ if [ ! -d "$APP" ]; then
   exit 5
 fi
 
-# ---- boot, install, launch with the console captured ----
-say "Booting"
-xcrun simctl bootstatus "$UDID" -b | tail -n 2
+# ---- install, launch with the console captured ----
+say "Installing"
 if ! xcrun simctl install "$UDID" "$APP"; then
   echo "FATAL: could not install the app on the simulator."
   exit 5
