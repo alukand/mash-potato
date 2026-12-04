@@ -40,6 +40,7 @@ workflows:
       # no UIApplicationSceneManifest in Info.plist). 26.6 is Codemagic's last
       # Xcode 26 image. Do not raise this until the app has a SceneDelegate
       # (Capacitor 8.5+ ships the support); see CLAUDE.md, "Current state".
+      # Apple stops accepting Xcode 26 uploads in April 2027.
       xcode: 26.6
       # Capacitor 8 uses Swift Package Manager, not CocoaPods — no pods step.
     scripts:

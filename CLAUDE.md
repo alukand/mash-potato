@@ -994,8 +994,10 @@ Behaviour the 2026-12-04 pass added. Each is a rule, not a nicety.
   SceneDelegate (Capacitor 8.4.1's own template has none either). A launch
   crash straight after a clean build is the toolchain first, not the web
   bundle: `public/boot.js` turns a JavaScript failure into a "couldn't
-  start" screen, never a crash. Open work, with a date on it: Apple makes
-  the newest Xcode mandatory for uploads each spring, so before then move to
+  start" screen, never a crash. Build 45 (Xcode 26.6, commit 6315436)
+  uploaded clean the same day. Open work, with a date on it: that upload
+  carried Apple's warning 90725, "Starting April 2027, iOS and iPadOS apps
+  must be built with the iOS 27 SDK or later". Before April 2027 move to
   Capacitor 8.5 or later, add the SceneDelegate and scene manifest, check
   email sign-in links, push taps and Save Image on TestFlight, and only then
   raise the pin.

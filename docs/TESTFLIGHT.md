@@ -19,7 +19,9 @@ passes every step and the app then crashes the moment it is opened: the iOS 27
 SDK will not launch an app without the UIScene lifecycle, and this project
 still uses the app-delegate lifecycle. Keep the pin until the app has a
 SceneDelegate and a scene manifest (Capacitor 8.5 or later), tested on
-TestFlight.
+TestFlight. That has a deadline: App Store Connect warns on every Xcode 26
+upload that from April 2027 it accepts only builds made with Xcode 27 or
+later.
 
 ## Release versions (2026-09-08)
 
