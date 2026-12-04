@@ -1,0 +1,201 @@
+#!/usr/bin/env bash
+# Does the iOS app actually START? Run on a Mac (Codemagic), from the repo root,
+# after `npm run build && npx cap sync ios`.
+#
+# Builds the Debug app for a simulator on the newest installed iOS, launches it
+# and checks four things, in order:
+#   1. the process is still alive (a launch crash is exit code 1),
+#   2. Capacitor loaded the web app and the web app reached the native bridge,
+#   3. a custom-scheme URL opened while the app is running reaches JavaScript,
+#   4. the process is still alive after that.
+#
+# Why this exists: build 44 passed every build step and then died the moment
+# it was opened on a phone (Xcode 27 and the UIScene lifecycle). A green build
+# says the app compiles. Only starting it says it starts.
+#
+# Output: build/launch-check/ (the app's console, a screenshot, crash notes).
+set -uo pipefail
+
+BUNDLE_ID="${BUNDLE_ID:-com.mashpotato.app}"
+URL_SCHEME="${URL_SCHEME:-com.mashpotato.app}"
+PROJECT="${XCODE_PROJECT:-ios/App/App.xcodeproj}"
+SCHEME="${XCODE_SCHEME:-App}"
+OUT="${LAUNCH_CHECK_OUT:-build/launch-check}"
+DERIVED="${LAUNCH_CHECK_DERIVED:-build/launch-check-derived}"
+BOOT_WAIT="${LAUNCH_CHECK_WAIT:-90}" # seconds to wait for the web app
+
+mkdir -p "$OUT"
+LOG="$OUT/app-console.log"
+: > "$LOG"
+
+say() { printf '\n== %s ==\n' "$*"; }
+
+# ---- pick a simulator: first iPhone on the newest iOS runtime ----
+PICK="$(xcrun simctl list devices available -j | python3 -c '
+import json, sys
+devices = json.load(sys.stdin)["devices"]
+def version(key):
+    tail = key.rsplit(".", 1)[-1]            # ...SimRuntime.iOS-27-2
+    if not tail.startswith("iOS-"):
+        return None
+    return tuple(int(p) for p in tail[4:].split("-") if p.isdigit())
+runtimes = [k for k in devices if version(k) and any(d["name"].startswith("iPhone") for d in devices[k])]
+if not runtimes:
+    sys.exit(1)
+runtime = max(runtimes, key=version)
+device = [d for d in devices[runtime] if d["name"].startswith("iPhone")][0]
+print(device["udid"] + "|" + runtime.rsplit(".", 1)[-1] + "|" + device["name"])
+')"
+if [ -z "$PICK" ]; then
+  echo "FATAL: no iPhone simulator is installed on this machine."
+  xcrun simctl list devices available | head -n 40
+  exit 4
+fi
+UDID="${PICK%%|*}"
+REST="${PICK#*|}"
+say "Simulator: ${REST#*|} on ${REST%%|*} ($UDID)"
+xcodebuild -version
+
+# ---- build the Debug app for that simulator ----
+# Debug, because debug.xcconfig turns on Capacitor's console logging, which is
+# what steps 2 and 3 read. No signing: a simulator build needs none.
+say "Building for the simulator"
+if ! xcodebuild -project "$PROJECT" -scheme "$SCHEME" -configuration Debug \
+  -destination "platform=iOS Simulator,id=$UDID" \
+  -derivedDataPath "$DERIVED" \
+  CODE_SIGNING_ALLOWED=NO build > "$OUT/xcodebuild.log" 2>&1; then
+  tail -n 60 "$OUT/xcodebuild.log"
+  echo "FATAL: the simulator build failed (full log in $OUT/xcodebuild.log)."
+  exit 5
+fi
+tail -n 3 "$OUT/xcodebuild.log"
+APP="$DERIVED/Build/Products/Debug-iphonesimulator/App.app"
+if [ ! -d "$APP" ]; then
+  echo "FATAL: built app not found at $APP"
+  exit 5
+fi
+
+# ---- boot, install, launch with the console captured ----
+say "Booting"
+xcrun simctl bootstatus "$UDID" -b | tail -n 2
+if ! xcrun simctl install "$UDID" "$APP"; then
+  echo "FATAL: could not install the app on the simulator."
+  exit 5
+fi
+
+# Two ways to see the process, either is enough: the simulator's own service
+# list, and the host's process table (a simulator app is a host process).
+alive() {
+  xcrun simctl spawn "$UDID" launchctl list 2>/dev/null |
+    awk -v id="UIKitApplication:$BUNDLE_ID" '$1 ~ /^[0-9]+$/ && index($3, id) == 1 { found = 1 } END { exit !found }' && return 0
+  pgrep -f "$UDID/data/Containers/Bundle/Application/.*/App.app/App" > /dev/null 2>&1
+}
+
+crash_notes() {
+  say "The app is not running. What the system says"
+  sleep 3 # let the crash report land
+  xcrun simctl spawn "$UDID" log show --last 3m --style compact \
+    --predicate 'process == "App" OR (eventMessage CONTAINS[c] "UIScene")' 2>/dev/null |
+    grep -i -E 'uiscene|life cycle|lifecycle|assert|exception|terminat|fatal|crash' | tail -n 25 | tee "$OUT/system-log.txt"
+  local report
+  report="$(ls -t "$HOME"/Library/Logs/DiagnosticReports/App-*.ips 2>/dev/null | head -n 1)"
+  if [ -n "$report" ]; then
+    cp "$report" "$OUT/crash.ips"
+    echo "-- crash report: $(basename "$report")"
+    grep -m 12 -i -E '"type"|"signal"|"indicator"|termination|asi|uiscene|life cycle' "$report" | cut -c1-400
+  else
+    echo "(no crash report file found)"
+  fi
+  echo "-- app console so far:"
+  tail -n 30 "$LOG"
+}
+
+say "Launching $BUNDLE_ID"
+# --console-pty gives the app a terminal, and NSUnbufferedIO asks Foundation
+# not to buffer stdout, so the app's console arrives as it is written.
+export SIMCTL_CHILD_NSUnbufferedIO=YES
+xcrun simctl launch --console-pty --terminate-running-process "$UDID" "$BUNDLE_ID" > "$LOG" 2>&1 &
+CONSOLE_PID=$!
+cleanup() {
+  kill "$CONSOLE_PID" 2>/dev/null
+  xcrun simctl terminate "$UDID" "$BUNDLE_ID" 2>/dev/null
+  xcrun simctl shutdown "$UDID" 2>/dev/null
+  return 0
+}
+trap cleanup EXIT
+
+# 1 + 2: alive, and the web app reached the bridge (it registers the App
+# plugin's URL listener in src/lib/authLinks.ts before React mounts).
+# Dead means: it was seen running and is gone, or the console command (which
+# blocks for as long as the app lives) has returned, or it never appeared.
+READY=0
+STARTED=0
+for i in $(seq 1 "$BOOT_WAIT"); do
+  sleep 1
+  if alive; then
+    STARTED=1
+  elif [ "$STARTED" = 1 ] || ! kill -0 "$CONSOLE_PID" 2>/dev/null || [ "$i" -ge 45 ]; then
+    crash_notes
+    echo
+    echo "FAIL (1/4): the app died at launch (after about ${i}s)."
+    exit 1
+  fi
+  if grep -q -E 'To Native -> +App addListener' "$LOG"; then
+    READY=1
+    break
+  fi
+done
+xcrun simctl io "$UDID" screenshot "$OUT/launch.png" > /dev/null 2>&1
+
+if ! alive; then
+  crash_notes
+  echo
+  echo "FAIL (1/4): the app died at launch."
+  exit 1
+fi
+echo "PASS (1/4): the app launched and is still running."
+
+if [ "$READY" != 1 ] || ! grep -q 'Loading app at' "$LOG"; then
+  say "App console"
+  tail -n 40 "$LOG"
+  echo
+  echo "FAIL (2/4): the app is running, but the web app never reached the native bridge"
+  echo "within ${BOOT_WAIT}s (or its console was not captured). See $OUT/launch.png."
+  exit 2
+fi
+echo "PASS (2/4): Capacitor loaded the web app and JavaScript reached the bridge."
+
+# 3: a URL opened while running. Under the scene lifecycle this arrives at
+# SceneDelegate, which hands it to Capacitor; before, at AppDelegate.
+PROBE="$URL_SCHEME://launch-check-$RANDOM"
+xcrun simctl openurl "$UDID" "$PROBE"
+DELIVERED=0
+for i in $(seq 1 20); do
+  sleep 1
+  if grep 'TO JS' "$LOG" | grep -q "${PROBE##*//}"; then
+    DELIVERED=1
+    break
+  fi
+done
+xcrun simctl io "$UDID" screenshot "$OUT/after-url.png" > /dev/null 2>&1
+if [ "$DELIVERED" != 1 ]; then
+  say "App console"
+  tail -n 40 "$LOG"
+  echo
+  echo "FAIL (3/4): $PROBE was opened but never reached JavaScript (appUrlOpen)."
+  exit 3
+fi
+echo "PASS (3/4): an opened URL reached JavaScript."
+
+if ! alive; then
+  crash_notes
+  echo
+  echo "FAIL (4/4): the app died after the URL was opened."
+  exit 1
+fi
+echo "PASS (4/4): still running."
+
+say "App console (first lines)"
+head -n 40 "$LOG" | cut -c1-300
+echo
+echo "LAUNCH CHECK PASSED"

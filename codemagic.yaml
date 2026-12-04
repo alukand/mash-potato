@@ -44,9 +44,13 @@ workflows:
       xcode: 26.6
       # Capacitor 8 uses Swift Package Manager, not CocoaPods — no pods step.
     scripts:
-      - name: Install npm dependencies
+      # The first three steps are shared with ios-launch-check below (YAML
+      # anchors), so both workflows always build the same web bundle.
+      - &install_deps
+        name: Install npm dependencies
         script: npm ci
-      - name: Write .env.production from CI vars
+      - &write_env
+        name: Write .env.production from CI vars
         script: |
           if [ -z "$VITE_SUPABASE_URL" ] || [ -z "$VITE_SUPABASE_ANON_KEY" ]; then
             echo "FATAL: VITE_SUPABASE_URL / VITE_SUPABASE_ANON_KEY are empty."
@@ -58,7 +62,8 @@ workflows:
           VITE_SUPABASE_URL=$VITE_SUPABASE_URL
           VITE_SUPABASE_ANON_KEY=$VITE_SUPABASE_ANON_KEY
           EOF
-      - name: Build web bundle and sync into the iOS project
+      - &build_web
+        name: Build web bundle and sync into the iOS project
         script: |
           npm run build
           # Fail loudly if Vite didn't actually embed the Supabase URL — a
@@ -104,3 +109,29 @@ workflows:
         # fill in Beta App Review info in App Store Connect (TestFlight → Test
         # Information: feedback email + review contact name/phone/email).
         submit_to_testflight: false
+
+  # Does the app START? Builds the Debug app for a simulator on the newest
+  # iOS, launches it, and fails unless it stays up, loads the web app, and
+  # receives an opened URL (scripts/ios-launch-check.sh). No signing and no
+  # upload. Run it by hand after any change under ios/, to the Capacitor
+  # packages, or to an Xcode version in this file, BEFORE a TestFlight build:
+  # build 44 compiled, signed and uploaded cleanly and then crashed at launch.
+  ios-launch-check:
+    name: Mash Potato — iOS launch check (simulator)
+    max_build_duration: 30
+    instance_type: mac_mini_m2
+    environment:
+      groups:
+        - mashpotato_env
+      node: 22
+      # The newest Xcode this app must survive (Apple requires the iOS 27 SDK
+      # for uploads from April 2027). Raise it when Codemagic adds a newer one.
+      xcode: 27.2
+    scripts:
+      - *install_deps
+      - *write_env
+      - *build_web
+      - name: Start the app in a simulator and check that it stays up
+        script: bash scripts/ios-launch-check.sh
+    artifacts:
+      - build/launch-check/*
