@@ -16,7 +16,7 @@ import {
   fetchMySavedTitles,
   requestEmailChange,
   requestPasswordReset,
-  resetPasswordWithCode,
+  verifyRecoveryCode,
   setGroupVisibility,
   verifyCurrentPassword,
   signOutLocal,
@@ -331,6 +331,9 @@ export function ProfileScreen({
   // The emailed-code way in, for an account made with an email code (it has
   // no current password to type) and for a forgotten one. True once sent.
   const [pwCodeSent, setPwCodeSent] = useState(false)
+  // The emailed code passed its check. A code works once, so a retry after
+  // the new password was refused must not send it again.
+  const pwCodeVerified = useRef(false)
   const [pwCode, setPwCode] = useState('')
   const [pwSending, setPwSending] = useState(false)
   const [pwCurrent, setPwCurrent] = useState('')
@@ -440,6 +443,7 @@ export function ProfileScreen({
           : 'Enter the code from your email and choose a new password.',
       )
       setPwCodeSent(true)
+      pwCodeVerified.current = false
       setPwCurrent('')
     } catch (err) {
       if (attempt !== pwAttempt.current) return
@@ -466,7 +470,11 @@ export function ProfileScreen({
         return
       }
       if (pwCodeSent) {
-        await resetPasswordWithCode(email, pwCode.trim(), pwNew)
+        if (!pwCodeVerified.current) {
+          await verifyRecoveryCode(email, pwCode.trim())
+          pwCodeVerified.current = true
+        }
+        await updateMyPassword(pwNew)
       } else {
         try {
           // Says "incorrect" only for a refused password; a dropped
@@ -480,6 +488,7 @@ export function ProfileScreen({
       }
       setPwOpen(false)
       setPwCodeSent(false)
+      pwCodeVerified.current = false
       setPwCode('')
       setPwCurrent('')
       setPwNew('')
@@ -498,18 +507,19 @@ export function ProfileScreen({
     try {
       await signOutWithPushCleanup()
     } catch {
-      // The server could not be told (no connection, usually), so forget the
-      // session on this device, as the delete path does.
+      // The server refused or could not be reached. signOutLocal covers the
+      // first case (a session the server no longer accepts is dropped here);
+      // with no connection nothing can be dropped, because signing out also
+      // takes this device's push token off the account.
       try {
         await signOutLocal()
       } catch {
         // falls through to the message
       }
-      // signOutLocal swallows its own failure, and a sign out that worked
-      // takes this screen away with the session. Still being here means
-      // neither attempt took, so say so instead of sitting silent.
+      // A sign out that worked takes this screen away with the session. Still
+      // being here means neither attempt took, so say so and say what helps.
       setSignOutBusy(false)
-      setSignOutError('Could not sign out. Try again.')
+      setSignOutError('Could not sign out. Check your connection and try again.')
     }
   }
 
@@ -882,8 +892,8 @@ export function ProfileScreen({
 
       <div className={settingsOpen ? 'hidden' : 'contents'}>
       <nav aria-label="Profile shortcuts" className="mt-5 flex flex-wrap gap-2">
-        <button type="button" aria-expanded={addFriendsOpen} onClick={() => { setAddFriendsOpen(true); openProfileSection('profile-friends') }} className="min-h-11 rounded-full border border-teal/40 px-4 text-[13px] font-semibold text-teal">+ Add friends</button>
-        <button type="button" aria-expanded={findGroupsOpen} onClick={() => { setFindGroupsOpen(true); openProfileSection('profile-groups') }} className="min-h-11 rounded-full border border-line px-4 text-[13px] font-semibold text-muted transition-colors hover:text-text">Find groups</button>
+        <button type="button" onClick={() => { setAddFriendsOpen(true); openProfileSection('profile-friends') }} className="min-h-11 rounded-full border border-teal/40 px-4 text-[13px] font-semibold text-teal">+ Add friends</button>
+        <button type="button" onClick={() => { setFindGroupsOpen(true); openProfileSection('profile-groups') }} className="min-h-11 rounded-full border border-line px-4 text-[13px] font-semibold text-muted transition-colors hover:text-text">Find groups</button>
       </nav>
 
       <section id="profile-rubrics" className="mp-rise mt-7 scroll-mt-5">
@@ -1273,6 +1283,8 @@ export function ProfileScreen({
                   pwAttempt.current += 1
                   setPwOpen(!pwOpen)
                   setPwCodeSent(false)
+                  pwCodeVerified.current = false
+                  setPwSending(false)
                   setPwCode('')
                   setPwError(null)
                   setPwNotice(null)
@@ -1571,7 +1583,12 @@ export function ProfileScreen({
           had no focus handling, no Escape or Android back, and let the page
           behind it scroll. */}
       {pickerOpen && (
-        <Sheet label="Pick your avatar" onClose={() => setPickerOpen(false)}>
+        <Sheet
+          label="Pick your avatar"
+          onClose={() => setPickerOpen(false)}
+          // A save in flight keeps the sheet: its failure is reported here.
+          beforeClose={() => !avatarBusy}
+        >
           <div className="flex items-start justify-between gap-3">
             <div className="min-w-0">
               <h2 className="font-display text-[22px] font-semibold leading-tight">

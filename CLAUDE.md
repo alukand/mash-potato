@@ -456,6 +456,25 @@ Behaviour the 2026-12-04 pass added. Each is a rule, not a nicety.
   margin of its own: it is the first block under Profile's "Privacy".
   PublicProfileScreen takes `viewerId`: null (signed out) or your own id
   means no Follow block and no follow request.
+- **An emailed code works once.** Profile's password form checks the
+  recovery code with `verifyRecoveryCode`, remembers that it passed
+  (`pwCodeVerified`), and a retry after a refused password calls only
+  `updateMyPassword`. Sending a fresh code or closing the form forgets it.
+- **Signing out needs the server.** `signOutLocal` is not an offline
+  sign-out: auth-js asks the server first and drops the stored session only
+  on 401, 403 or 404 (which is what the delete-account path relies on).
+  Offline, Profile says "Could not sign out. Check your connection and try
+  again." Do not clear the stored session by hand: the device's push token
+  would stay on the account.
+- **`Sheet`'s `beforeClose`** guards every dismissal; the avatar picker uses
+  it to stay open while a save is in flight, so the failure is reported in
+  the sheet. The dialog's native `close` event is followed only when the
+  dialog really is shut (`!open`): the effect's own cleanup also fires it,
+  and under StrictMode that event used to close a guarded sheet as it opened.
+- **Known limit, GroupPoll:** "No clear pick" is worked out from the votes
+  still present, and a vote goes with its voter's account. A closed 2 to 1
+  pick can read as a tie after a voter deletes their account. The real fix
+  is in `close_group_poll` (store no winner on a tie), which is a migration.
 - **A poll belongs to its group and to this week.** GroupScreen keys
   `GroupPoll` by group id. `fetchGroupPoll` returns the latest vote whatever
   its age; the component treats one closed more than `CLOSED_VOTE_DAYS` (7)
@@ -987,6 +1006,8 @@ Behaviour the 2026-12-04 pass added. Each is a rule, not a nicety.
   the `limit` on search, the films-only person filter, ads in a title's
   Stream list). Checked with the anon key: a search with no `limit` (what
   1.0 sends) returns 8, with `limit: 20` returns 20, and `services` answers.
+  It was deployed once more the same day for the Stream list fix (one entry
+  per service): the title that had listed a service twice now lists it once.
   Nothing on `release-1.1` is waiting on hosted.
 - Mash Potato Live (live shows, watch parties, giveaways) is parked, dormant,
   on branch `live-shows`. It is NOT in `master` or `release-1.1` in any form:

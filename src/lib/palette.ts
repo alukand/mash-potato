@@ -30,10 +30,21 @@ export function colorForUser(userId: string): string {
 }
 
 /**
- * The letter that stands in for a name on a coloured mark: its first code
- * point, not charAt(0), because half of an emoji's surrogate pair is a
- * broken glyph.
+ * The letter that stands in for a name on a coloured mark: its first whole
+ * character as a person sees it, not charAt(0). Half of an emoji's surrogate
+ * pair is a broken glyph, and a flag or a keycap is several code points.
  */
 export function initialOf(name: string): string {
-  return Array.from(name.trim())[0]?.toUpperCase() ?? ''
+  const s = name.trim()
+  if (!s) return ''
+  try {
+    const first = new Intl.Segmenter(undefined, { granularity: 'grapheme' })
+      .segment(s)
+      [Symbol.iterator]()
+      .next().value
+    if (first) return first.segment.toUpperCase()
+  } catch {
+    // an engine without Intl.Segmenter: the first code point will do
+  }
+  return (Array.from(s)[0] ?? '').toUpperCase()
 }

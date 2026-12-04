@@ -222,8 +222,11 @@ export async function signOut() {
   if (error) throw new Error(error.message)
 }
 
-/** Local-only sign-out: clears the stored session without a server round
- *  trip (used after account deletion, when the server no longer knows us). */
+/** Local sign-out, for when the server no longer knows this session (after
+ *  account deletion, or a token it rejects): auth-js still asks the server
+ *  first, and drops the stored session when the answer is 401, 403 or 404.
+ *  With no connection it removes nothing, so it is NOT an offline sign-out:
+ *  signing out needs the server (it also takes this device's push token). */
 export async function signOutLocal() {
   try {
     await supabase.auth.signOut({ scope: 'local' })
@@ -279,6 +282,17 @@ export async function resetPasswordWithCode(email: string, token: string, newPas
   // Already signed in at this point; a weak-password rejection here just
   // means the old password still stands — surface it, the app is open.
   if (pwError) throw new Error(pwError.message)
+}
+
+/**
+ * The recovery code alone. A code works once, so a caller that may have to
+ * ask for the new password again (the server refused it, the connection
+ * dropped) checks the code with this, remembers that it passed, and retries
+ * only updateMyPassword.
+ */
+export async function verifyRecoveryCode(email: string, token: string) {
+  const { error } = await supabase.auth.verifyOtp({ email, token, type: 'recovery' })
+  if (error) throw new Error(error.message)
 }
 
 export async function updateMyPassword(newPassword: string) {

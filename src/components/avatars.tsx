@@ -1,6 +1,7 @@
 /* eslint-disable react/only-export-components -- the catalog data and the
    Avatar component are one unit; HMR granularity is a fine trade here */
 import type { ReactNode } from 'react'
+import { initialOf } from '../lib/palette'
 
 // The avatar catalog: twenty ORIGINAL movie-archetype portraits, flat and
 // two-tone like the app's poster-night palette. They evoke the classics
@@ -376,9 +377,7 @@ export function Avatar({ avatarKey, displayName, color, size, className = '' }: 
         backgroundColor: color,
       }}
     >
-      {/* The first code point, not charAt(0): half of an emoji's surrogate
-          pair is a broken glyph. */}
-      {Array.from(displayName.trim())[0]?.toUpperCase() ?? ''}
+      {initialOf(displayName)}
     </span>
   )
 }

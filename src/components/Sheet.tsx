@@ -57,7 +57,10 @@ export function Sheet({ label, onClose, beforeClose, children, className = '' }:
       // After a declined close a browser may refuse to cancel a second
       // Escape and close the dialog itself. Follow it, so the sheet is never
       // left mounted but invisible. Sheets without beforeClose never get here.
-      onClose={(e) => { if (beforeClose && e.target === e.currentTarget && !timer.current) closeRef.current() }}
+      // Only a dialog that really is shut counts: the effect's own cleanup
+      // also fires `close`, and under StrictMode's second mount that event
+      // lands on a sheet that has just opened again.
+      onClose={(e) => { if (beforeClose && e.target === e.currentTarget && !timer.current && !e.currentTarget.open) closeRef.current() }}
       onPointerDown={(e) => { backdropPress.current = e.target === e.currentTarget && outside(e.clientX, e.clientY) }}
       onClick={(e) => {
         if (e.target instanceof Element && e.target.closest('[data-sheet-close]')) { dismiss(); return }
