@@ -106,8 +106,10 @@ submit.
    `codemagic.yaml`. Build 44 crashed at launch on that Xcode because the
    app had not adopted the scene lifecycle its SDK requires; it has now
    (2026-12-04), and the `ios-launch-check` workflow starts a build in a
-   simulator to prove it launches. Build 45 (Xcode 26.6, old lifecycle) is
-   the fallback if a later build misbehaves on the phone.
+   simulator to prove it launches. Build 46 (commit a7402d4, uploaded
+   2026-12-04) is the first on the new lifecycle and the one to test. Build
+   45 (Xcode 26.6, old lifecycle) is the fallback if it misbehaves on the
+   phone.
 
 4. **Merge.** Set the Effective date in `web/privacy.html` and
    `web/terms.html` to the day, fast-forward `master` to `release-1.1`, and
@@ -121,6 +123,15 @@ submit.
 
 ## Checks on TestFlight
 
+- The app opens and stays open (build 44 did not).
+- Email links still open the app. The native side of link handling changed
+  with the scene lifecycle, and the simulator check only covers a link that
+  arrives while the app is running. Close the app completely, ask for a
+  sign-in link, and tap it in Mail: the app opens and signs you in. Repeat
+  with the app left open in the background. If a link fails, the 6-digit
+  code in the same email still works; note it and keep build 45.
+- Tap a push notification while the app is closed: it opens the app on the
+  right screen.
 - The home-screen icon is the sliced potato.
 - As a Cinephile, rate a horror film solo: "Your first Horror rating" asks
   once, and "Make my Horror rubric" changes the card at once. A documentary

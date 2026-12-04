@@ -1002,7 +1002,10 @@ Behaviour the 2026-12-04 pass added. Each is a rule, not a nicety.
   `src/lib/authLinks.ts`. AppDelegate keeps only the push-token callbacks.
   Do not put URL handling back in AppDelegate: iOS no longer calls it.
   `codemagic.yaml` names an exact Xcode (27.2) in both workflows, never
-  `latest`: a toolchain change must be a commit.
+  `latest`: a toolchain change must be a commit. Build 46 (commit a7402d4)
+  is the first on the new lifecycle; it uploaded clean on 2026-12-04, with
+  no 90725 warning, and waits for the phone checks at the top of
+  `docs/RELEASE-1.1.md`, "Checks on TestFlight". Build 45 is the fallback.
 - **A green build says the app compiles. Only starting it says it starts.**
   The `ios-launch-check` workflow (`scripts/ios-launch-check.sh`) builds the
   Debug app for an iOS simulator, launches it, and fails unless it stays up,
