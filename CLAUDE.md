@@ -986,21 +986,46 @@ Behaviour the 2026-12-04 pass added. Each is a rule, not a nicety.
     seasons and episodes, the redrawn share card, join requests, follows,
     round games, the sliced-potato icon, and genre rubrics. Added
     2026-10-04: Discover's Where to watch filter.
-- **Xcode is pinned to 26.6 in `codemagic.yaml` (2026-12-04), on purpose.**
-  Build 44 was the first made after Codemagic moved `latest` to Xcode 27
-  (27.2), and it crashed at launch on the phone with nothing native changed:
-  the iOS 27 SDK refuses to launch an app that has not adopted the UIScene
-  lifecycle, and this project has no `UIApplicationSceneManifest` and no
-  SceneDelegate (Capacitor 8.4.1's own template has none either). A launch
-  crash straight after a clean build is the toolchain first, not the web
-  bundle: `public/boot.js` turns a JavaScript failure into a "couldn't
-  start" screen, never a crash. Build 45 (Xcode 26.6, commit 6315436)
-  uploaded clean the same day. Open work, with a date on it: that upload
-  carried Apple's warning 90725, "Starting April 2027, iOS and iPadOS apps
-  must be built with the iOS 27 SDK or later". Before April 2027 move to
-  Capacitor 8.5 or later, add the SceneDelegate and scene manifest, check
-  email sign-in links, push taps and Save Image on TestFlight, and only then
-  raise the pin.
+- **The iOS app uses the UIScene lifecycle, and Xcode is an exact version
+  (2026-12-04).** Build 44 was the first made after Codemagic moved `latest`
+  to Xcode 27.2, and it crashed at launch with nothing native changed: the
+  iOS 27 SDK kills an app that has not adopted the UIScene lifecycle. Build
+  45 went out on Xcode 26.6 as a stopgap (Apple refuses Xcode 26 uploads
+  from April 2027, upload warning 90725). The fix proper, same day, follows
+  Capacitor's 8.5 migration guide: `@capacitor/core`, `ios`, `android` and
+  `cli` 8.6.3 (the four plugins did not need to move),
+  `ios/App/App/SceneDelegate.swift` (Capacitor's own file), a
+  `UIApplicationSceneManifest` in Info.plist with no `UISceneStoryboardFile`,
+  and `configurationForConnecting` in AppDelegate. URL opens and universal
+  links now arrive at SceneDelegate, which hands them to
+  `SceneDelegateProxy`; that is how email sign-in links reach
+  `src/lib/authLinks.ts`. AppDelegate keeps only the push-token callbacks.
+  Do not put URL handling back in AppDelegate: iOS no longer calls it.
+  `codemagic.yaml` names an exact Xcode (27.2) in both workflows, never
+  `latest`: a toolchain change must be a commit.
+- **A green build says the app compiles. Only starting it says it starts.**
+  The `ios-launch-check` workflow (`scripts/ios-launch-check.sh`) builds the
+  Debug app for an iOS simulator, launches it, and fails unless it stays up,
+  loads the web app, and receives a URL opened while it runs. It also prints
+  the text on the simulator's screen (`scripts/ios-screen-text.swift`), so
+  the build log shows the first screen without anyone opening a picture.
+  Run it in Codemagic BEFORE a TestFlight build after any change under
+  `ios/`, to a `@capacitor/*` version, or to an Xcode version in
+  `codemagic.yaml` (raise the launch check's Xcode first, run it, then raise
+  `ios-testflight`). On 2026-12-04 it failed on the old lifecycle with
+  UIKit's own words ("UIScene life cycle is required for apps built with
+  this SDK") and passed all four checks on the new one. Two things it taught:
+  a simulator asks "Open in Mash Potato?" before handing over a custom-scheme
+  URL that `simctl openurl` opened, so the script first writes the
+  simulator's scheme approval (undocumented by Apple, the same preference
+  Expo's tooling writes); without it the link check fails for a reason that
+  has nothing to do with the app. And it costs seven to fifteen build
+  minutes, most of it the simulator, which is why it is not a step of every
+  TestFlight build. It cannot see a cold start from a link (app closed, link
+  tapped), a push tap, or Save Image: those are phone checks. A launch crash
+  straight after a clean build is the toolchain first, not the web bundle:
+  `public/boot.js` turns a JavaScript failure into a "couldn't start"
+  screen, never a crash.
 - `master` still holds 1.1 without those additions; it deploys the website
   and the web app. The database and functions are ready for it, so it is
   fast-forwarded to `release-1.1` after the TestFlight check and before the

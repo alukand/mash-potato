@@ -32,16 +32,14 @@ workflows:
       groups:
         - mashpotato_env
       node: 22 # Capacitor 8 CLI requires Node >= 22
-      # Pinned, not "latest". Codemagic moved "latest" to Xcode 27, and the
-      # iOS 27 SDK refuses to launch an app that has not adopted the UIScene
-      # lifecycle ("UIScene life cycle is required for apps built with this
-      # SDK"): build 44 (Xcode 27.2) crashed at launch that way. This project
-      # is still on the app-delegate lifecycle (ios/App/App/AppDelegate.swift,
-      # no UIApplicationSceneManifest in Info.plist). 26.6 is Codemagic's last
-      # Xcode 26 image. Do not raise this until the app has a SceneDelegate
-      # (Capacitor 8.5+ ships the support); see CLAUDE.md, "Current state".
-      # Apple stops accepting Xcode 26 uploads in April 2027.
-      xcode: 26.6
+      # An exact version, never "latest": a toolchain change must be a commit.
+      # Codemagic moving "latest" to Xcode 27 is what made build 44 crash at
+      # launch (the iOS 27 SDK kills an app without the UIScene lifecycle).
+      # The app has that lifecycle now (ios/App/App/SceneDelegate.swift), and
+      # Apple refuses uploads built with Xcode 26 from April 2027.
+      # Before changing this number, change it in ios-launch-check below
+      # first and run that workflow: it starts the app on the new Xcode.
+      xcode: 27.2
       # Capacitor 8 uses Swift Package Manager, not CocoaPods — no pods step.
     scripts:
       # The first three steps are shared with ios-launch-check below (YAML
@@ -124,8 +122,8 @@ workflows:
       groups:
         - mashpotato_env
       node: 22
-      # The newest Xcode this app must survive (Apple requires the iOS 27 SDK
-      # for uploads from April 2027). Raise it when Codemagic adds a newer one.
+      # Same Xcode as ios-testflight. To move to a newer one, raise it here
+      # first, run this workflow, and only then raise ios-testflight.
       xcode: 27.2
     scripts:
       - *install_deps

@@ -12,16 +12,24 @@ together**, and the **Apple / Codemagic account steps** only you can do.
 - Branded icon source at `resources/icon.svg` (see `resources/README.md`).
 - `.env.production` points at the hosted Supabase project.
 
-## Xcode version (2026-12-04)
+## Xcode version and the launch check (2026-12-04)
 
-`codemagic.yaml` pins `xcode: 26.6`. With `latest` (Xcode 27.2) the build
-passes every step and the app then crashes the moment it is opened: the iOS 27
-SDK will not launch an app without the UIScene lifecycle, and this project
-still uses the app-delegate lifecycle. Keep the pin until the app has a
-SceneDelegate and a scene manifest (Capacitor 8.5 or later), tested on
-TestFlight. That has a deadline: App Store Connect warns on every Xcode 26
-upload that from April 2027 it accepts only builds made with Xcode 27 or
-later.
+`codemagic.yaml` names an exact Xcode, `27.2`, never `latest`. Build 44 is
+why: Codemagic moved `latest` to Xcode 27, the build passed every step, and
+the app crashed the moment it was opened, because the iOS 27 SDK will not
+launch an app without the UIScene lifecycle. The app has that lifecycle now
+(`ios/App/App/SceneDelegate.swift`, the scene manifest in `Info.plist`,
+Capacitor 8.6.3). Build 45 was the stopgap on Xcode 26.6, which Apple stops
+accepting in April 2027.
+
+There is a second workflow, **Mash Potato — iOS launch check (simulator)**.
+It builds the app for a simulator, starts it, and fails unless it stays
+running, loads the web app and receives an opened link. It uploads nothing,
+and its log prints the text on the simulator's screen. Run it before a
+TestFlight build whenever something under `ios/`, a `@capacitor/*` version
+or the Xcode version has changed. It takes seven to fifteen minutes. What it
+cannot check, and a phone must: opening an email sign-in link while the app
+is closed, tapping a push notification, Save Image.
 
 ## Release versions (2026-09-08)
 

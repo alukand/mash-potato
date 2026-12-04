@@ -102,10 +102,12 @@ submit.
    step 1: this build reads the genre rubrics columns, so against a database
    without them it stops at "Could not load your setup". `MARKETING_VERSION`
    is already 1.1.0 and Codemagic numbers the build. Test it on TestFlight
-   (the checks below). The build uses Xcode 26.6 (pinned in
-   `codemagic.yaml`): build 44, made with Xcode 27.2, crashed at launch
-   because the app has not adopted the scene lifecycle that SDK requires.
-   Leave the pin alone for 1.1.
+   (the checks below). The build uses Xcode 27.2, named exactly in
+   `codemagic.yaml`. Build 44 crashed at launch on that Xcode because the
+   app had not adopted the scene lifecycle its SDK requires; it has now
+   (2026-12-04), and the `ios-launch-check` workflow starts a build in a
+   simulator to prove it launches. Build 45 (Xcode 26.6, old lifecycle) is
+   the fallback if a later build misbehaves on the phone.
 
 4. **Merge.** Set the Effective date in `web/privacy.html` and
    `web/terms.html` to the day, fast-forward `master` to `release-1.1`, and
