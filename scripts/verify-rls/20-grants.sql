@@ -102,6 +102,9 @@ revoke update on public.reveal_sessions from authenticated, anon;
 -- genre rubrics (20261003150000): yours to write, groupmates' to read (RLS);
 -- anon has nothing, so the blanket anon grant above is taken back whole.
 revoke all on public.genre_rubrics from anon;
+-- lines and guesses (20261223120000): a drawn line and a sealed guess are as
+-- telling as a score, so both tables are RPC-only.
+revoke all on public.round_lines, public.round_guesses from public, anon, authenticated;
 -- ...and the migration's per-function anon revokes, mirrored (the CLAUDE.md
 -- law: every revoke a migration makes is re-applied here, so the twin never
 -- tests a posture looser than hosted).
@@ -125,7 +128,10 @@ begin
       'my_following', 'set_share_ratings', 'following_feed',
       -- round games (20261003120000)
       'round_game_state', 'save_round_take', 'save_fight_argument',
-      'cast_round_vote', 'report_round_post', 'group_trophies', 'my_round_posts'])
+      'cast_round_vote', 'report_round_post', 'group_trophies', 'my_round_posts',
+      -- lines and guesses (20261223120000)
+      'save_round_line', 'round_line_state', 'seal_round_guess', 'round_guess_state',
+      'my_round_lines', 'my_round_guesses'])
   loop
     execute format('revoke all on function %s from public, anon', f.sig);
   end loop;
@@ -162,7 +168,9 @@ begin
       -- result math, and the triggers that call them
       'stamp_new_session', 'round_players', 'takes_close_at', 'take_results',
       'fight_status', 'check_round_text', 'start_round_fight', 'fight_on_reveal',
-      'fight_on_late_card', 'auto_hide_reported_round_post'])
+      'fight_on_late_card', 'auto_hide_reported_round_post',
+      -- who can still be guessed about (20261223120000)
+      'empty_chairs'])
   loop
     execute format('revoke all on function %s from public, anon, authenticated', f.sig);
   end loop;

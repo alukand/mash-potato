@@ -63,6 +63,7 @@ Invoke-Sql "FOLLOWS TEST" (Join-Path $repo "scripts\verify-rls\99i-follows-test.
 Invoke-Sql "ROUND GAMES TEST" (Join-Path $repo "scripts\verify-rls\99j-round-games-test.sql")
 Invoke-Sql "GENRE RUBRICS TEST" (Join-Path $repo "scripts\verify-rls\99k-genre-rubrics-test.sql")
 Invoke-Sql "REVEAL BY MEMBER TEST" (Join-Path $repo "scripts\verify-rls\99l-reveal-by-member-test.sql")
+Invoke-Sql "LINES + GUESSES TEST" (Join-Path $repo "scripts\verify-rls\99m-lines-and-guesses-test.sql")
 
 Write-Host ""
 Write-Host "RLS verification complete - the blind rule holds." -ForegroundColor Green
