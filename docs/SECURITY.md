@@ -146,7 +146,7 @@ What the three actions do:
 
 | Action | Content | Author | Reversible from the app? |
 |---|---|---|---|
-| **Dismiss** | stays; an auto-hidden comment is **un-hidden** | untouched | n/a |
+| **Dismiss** | stays; if reports had hidden it, it is **un-hidden** (not in a DM, see below) | untouched | n/a |
 | **Remove** | soft-deleted, invisible to everyone | untouched | no — needs SQL |
 | **Ban author** | removed | `profiles.banned = true` | yes — **Lift ban** in Recent actions |
 
@@ -160,9 +160,13 @@ could ban but never unban. Fixed in `20260727200000` by returning
 `target_user_id` from `moderation_log` (it was always recorded, just never
 projected) and keying the control on the affected person instead.
 
-Three distinct reporters auto-hide a comment before anyone looks at it, which
-is why **Dismiss un-hides**: without that, a brigade of three bad-faith reports
-would be a permanent mute no moderator could undo.
+Three distinct reporters auto-hide a comment, a take or a message in a group
+chat before anyone looks at it, which is why **Dismiss un-hides**: without that,
+a brigade of three bad-faith reports would be a permanent mute no moderator
+could undo. Chat messages only got this in `20261224090000`; before it, a
+message left up stayed hidden. In a DM a single report hides the message, from
+the person who reported it and nobody else, so dismissing leaves it hidden for
+them.
 
 The queue is ordered **oldest first** and marks anything past 24 hours as
 overdue, because that is the window App Store guideline 1.2 asks you to attest

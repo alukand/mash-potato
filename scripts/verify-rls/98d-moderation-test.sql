@@ -308,5 +308,60 @@ begin
   raise notice 'PASS 11: a block with no conversation still blocks, and reports nothing';
 end $$;
 
+-- PASS 12: a message a moderator leaves up comes back. Three reports hide a
+-- group message from everyone but its sender; without this they were a
+-- permanent mute. In a DM one report hides it from the reporter alone, which
+-- is their own wish, so there it stays hidden.
+reset role;
+delete from public.user_blocks;
+set local request.jwt.claims to '{"sub":"dddddddd-dddd-dddd-dddd-dddddddddddd","role":"authenticated"}';
+insert into public.messages (id, conversation_id, sender_id, body)
+select 'e0000000-0000-4000-8000-000000000001', c.id,
+       'dddddddd-dddd-dddd-dddd-dddddddddddd', 'three people disliked this'
+  from public.conversations c
+ where c.group_id = '99999999-9999-9999-9999-999999999999';
+insert into public.message_reports (message_id, conversation_id, reporter_id)
+select m.id, m.conversation_id, r.id
+  from public.messages m,
+       unnest(array['aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa',
+                    'bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb',
+                    'cccccccc-cccc-cccc-cccc-cccccccccccc']::uuid[]) as r(id)
+ where m.id = 'e0000000-0000-4000-8000-000000000001';
+
+set local role authenticated;
+do $$
+declare
+  c_group constant uuid := 'e0000000-0000-4000-8000-000000000001';
+  c_ana   constant text := '{"sub":"aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa","role":"authenticated"}';
+  c_cara  constant text := '{"sub":"cccccccc-cccc-cccc-cccc-cccccccccccc","role":"authenticated"}';
+  v_dm uuid;
+begin
+  perform set_config('request.jwt.claims', c_cara, true);
+  if exists (select 1 from public.messages where id = c_group) then
+    raise exception 'FAIL 12: three reports did not hide a group message';
+  end if;
+
+  perform set_config('request.jwt.claims', c_ana, true);
+  if (select q.already_hidden from public.moderation_queue() q where q.content_id = c_group) is not true then
+    raise exception 'FAIL 12: the queue does not say a group message is hidden';
+  end if;
+  select q.content_id into v_dm from public.moderation_queue() q
+   where q.kind = 'message' and q.content_id <> c_group and not q.already_hidden;
+  if v_dm is null then
+    raise exception 'FAIL 12: the reported DM is missing, or the queue offers it back';
+  end if;
+  perform public.resolve_report('message', c_group, 'dismiss');
+  perform public.resolve_report('message', v_dm, 'dismiss');
+
+  perform set_config('request.jwt.claims', c_cara, true);
+  if not exists (select 1 from public.messages where id = c_group) then
+    raise exception 'FAIL 12: a group message left up is still hidden';
+  end if;
+  if exists (select 1 from public.messages where id = v_dm) then
+    raise exception 'FAIL 12: a dismissed DM came back to the person who reported it';
+  end if;
+  raise notice 'PASS 12: a group message left up comes back, a reported DM stays hidden';
+end $$;
+
 reset role;
 rollback;

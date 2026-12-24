@@ -11,7 +11,7 @@
 create extension if not exists pgtap with schema extensions;
 
 begin;
-select plan(38);
+select plan(44);
 
 insert into auth.users (id, instance_id, aud, role, email, raw_user_meta_data, created_at, updated_at)
 values
@@ -300,6 +300,58 @@ set local request.jwt.claims to '{"sub":"aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa","
 select ok(
   exists (select 1 from public.moderation_queue() q where q.kind = 'message'),
   'block: the resulting report is visible in the moderation queue');
+
+-- ================= a message left up comes back =================
+-- 39-40: in a DM one report hides a message from the person who reported it
+-- and from nobody else. That is their own wish, so dismissing keeps it.
+select is(
+  (select q.already_hidden from public.moderation_queue() q where q.kind = 'message'),
+  false,
+  'moderation_queue: a DM message is not offered back to the person who reported it');
+select public.resolve_report('message', :'msg_id', 'dismiss');
+set local request.jwt.claims to '{"sub":"cccccccc-cccc-cccc-cccc-cccccccccccc","role":"authenticated"}';
+select is_empty(
+  format($$ select 1 from public.messages where id = %L $$, :'msg_id'),
+  'resolve_report: a dismissed DM message stays hidden from the person who reported it');
+
+-- 41-44: in a group chat three reports hide it from everyone but its sender,
+-- so leaving it up has to bring it back.
+reset role;
+delete from public.user_blocks;
+set local request.jwt.claims to '{"sub":"dddddddd-dddd-dddd-dddd-dddddddddddd","role":"authenticated"}';
+insert into public.messages (id, conversation_id, sender_id, body)
+select 'e0000000-0000-4000-8000-000000000001', c.id,
+       'dddddddd-dddd-dddd-dddd-dddddddddddd', 'three people disliked this'
+  from public.conversations c
+ where c.group_id = '99999999-9999-9999-9999-999999999999';
+insert into public.message_reports (message_id, conversation_id, reporter_id)
+select m.id, m.conversation_id, r.id
+  from public.messages m,
+       unnest(array['aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa',
+                    'bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb',
+                    'cccccccc-cccc-cccc-cccc-cccccccccccc']::uuid[]) as r(id)
+ where m.id = 'e0000000-0000-4000-8000-000000000001';
+
+set local role authenticated;
+set local request.jwt.claims to '{"sub":"cccccccc-cccc-cccc-cccc-cccccccccccc","role":"authenticated"}';
+select is_empty(
+  $$ select 1 from public.messages where id = 'e0000000-0000-4000-8000-000000000001' $$,
+  'auto-hide: three reports hide a group message from the group');
+
+set local request.jwt.claims to '{"sub":"aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa","role":"authenticated"}';
+select is(
+  (select q.already_hidden from public.moderation_queue() q
+    where q.content_id = 'e0000000-0000-4000-8000-000000000001'),
+  true,
+  'moderation_queue: says a group message is already hidden');
+select lives_ok(
+  $$ select public.resolve_report('message', 'e0000000-0000-4000-8000-000000000001', 'dismiss') $$,
+  'resolve_report: a moderator can leave a message up');
+
+set local request.jwt.claims to '{"sub":"cccccccc-cccc-cccc-cccc-cccccccccccc","role":"authenticated"}';
+select isnt_empty(
+  $$ select 1 from public.messages where id = 'e0000000-0000-4000-8000-000000000001' $$,
+  'resolve_report: leaving a group message up brings it back, so three reports are not a permanent mute');
 
 reset role;
 select * from finish();
