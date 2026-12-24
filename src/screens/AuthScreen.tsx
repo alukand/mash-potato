@@ -1,10 +1,11 @@
 import { useEffect, useRef, useState } from 'react'
-import type { FormEvent } from 'react'
+import type { ComponentProps, FormEvent } from 'react'
 import { requestPasswordReset, requestSignInCode, resetPasswordWithCode, signIn, verifySignInCode } from '../lib/api'
 import { getAuthLinkError } from '../lib/authLinks'
-import { Logo } from '../components/Logo'
-import { CtaButton, fieldClass } from '../components/ui'
-import { TermsGate, TERMS_URL, PRIVACY_URL } from '../components/TermsGate'
+import { Mascot } from '../components/Mascot'
+import { StatusStrip } from '../components/StatusStrip'
+import { TermsGate, TermsLinks } from '../components/TermsGate'
+import { Action, BackButton, CtaButton, Problem } from '../components/ui'
 
 // Guideline 1.2: the terms + zero-tolerance agreement must be shown BEFORE
 // registering or logging in. Remembered per device so it is a one-time step,
@@ -28,9 +29,18 @@ function storeTermsAgreed() {
 }
 
 type Mode = 'email' | 'password' | 'forgot'
-const codeFieldClass = `${fieldClass} text-center font-mono text-[18px] tracking-[0.4em]`
 
-interface AuthScreenProps { onBack?: () => void }
+/** The server's own words, except where only an engineer would use them. */
+function plainly(err: unknown, otherwise: string): string {
+  const said = err instanceof Error ? err.message : ''
+  if (said === 'Invalid login credentials') return 'That email and password do not match.'
+  if (/^(failed to fetch|load failed|networkerror)/i.test(said)) return 'No answer from the server. Check your connection and try again.'
+  return said || otherwise
+}
+
+interface AuthScreenProps {
+  onBack?: () => void
+}
 
 export function AuthScreen({ onBack }: AuthScreenProps = {}) {
   const [termsAgreed, setTermsAgreed] = useState(readTermsAgreed)
@@ -62,70 +72,237 @@ export function AuthScreen({ onBack }: AuthScreenProps = {}) {
 
   function switchMode(next: Mode) {
     if (inFlight.current) return
-    setMode(next); setSent(false); setCode(''); setPassword(''); setNotice(null); setError(null)
+    setMode(next)
+    setSent(false)
+    setCode('')
+    setPassword('')
+    setNotice(null)
+    setError(null)
+    window.scrollTo(0, 0)
   }
 
   async function sendEmail() {
     if (mode === 'forgot') await requestPasswordReset(email.trim())
     else await requestSignInCode(email.trim())
-    setSent(true); setResendIn(60)
+    setSent(true)
+    setResendIn(60)
   }
 
   async function submit(event: FormEvent) {
     event.preventDefault()
     if (inFlight.current) return
-    inFlight.current = true; setAction('submit'); setError(null); setNotice(null)
+    inFlight.current = true
+    setAction('submit')
+    setError(null)
+    setNotice(null)
     try {
       if (mode === 'password') await signIn(email.trim(), password)
       else if (!sent) await sendEmail()
       else if (mode === 'forgot') await resetPasswordWithCode(email.trim(), code.trim(), password)
       else await verifySignInCode(email.trim(), code.trim())
-    } catch (err) { setError(err instanceof Error ? err.message : 'Please try again.') }
-    finally { inFlight.current = false; setAction(null) }
+    } catch (err) {
+      setError(plainly(err, 'Please try again.'))
+    } finally {
+      inFlight.current = false
+      setAction(null)
+    }
   }
 
   async function resend() {
     if (inFlight.current || resendIn > 0) return
-    inFlight.current = true; setAction('resend'); setError(null); setNotice(null)
-    try { await sendEmail(); setNotice('A fresh email is on its way. Use the newest one.') }
-    catch (err) { setError(err instanceof Error ? err.message : 'Could not resend. Please try again.') }
-    finally { inFlight.current = false; setAction(null) }
+    inFlight.current = true
+    setAction('resend')
+    setError(null)
+    setNotice(null)
+    try {
+      await sendEmail()
+      setNotice('A fresh email is on its way. Use the newest one.')
+    } catch (err) {
+      setError(plainly(err, 'Could not resend. Please try again.'))
+    } finally {
+      inFlight.current = false
+      setAction(null)
+    }
   }
 
-  if (!termsAgreed) return <TermsGate onBack={onBack} onAgree={() => { storeTermsAgreed(); setTermsAgreed(true) }} />
+  if (!termsAgreed) {
+    return (
+      <TermsGate
+        onBack={onBack}
+        onAgree={() => {
+          storeTermsAgreed()
+          setTermsAgreed(true)
+          window.scrollTo(0, 0)
+        }}
+      />
+    )
+  }
 
-  const heading = mode === 'password' ? 'Welcome back' : mode === 'forgot' ? 'Reset your password' : sent ? 'Check your email' : 'Your next movie night starts here'
-  const label = action === 'submit' ? (sent || mode === 'password' ? 'Signing in…' : 'Sending…') : mode === 'password' ? 'Sign in' : mode === 'forgot' ? (sent ? 'Set new password' : 'Send reset code') : sent ? 'Sign in with this code' : 'Email me a sign-in link'
+  const heading =
+    mode === 'password'
+      ? 'Welcome back.'
+      : mode === 'forgot'
+        ? sent
+          ? 'Pick a new password.'
+          : 'Reset your password.'
+        : sent
+          ? 'Check your email.'
+          : 'What is your email?'
+  const label =
+    action === 'submit'
+      ? sent || mode === 'password'
+        ? 'Signing in…'
+        : 'Sending…'
+      : mode === 'password'
+        ? 'Sign in'
+        : mode === 'forgot'
+          ? sent
+            ? 'Set new password'
+            : 'Send reset code'
+          : sent
+            ? 'Sign in with this code'
+            : 'Email me a sign-in link'
+  const help = sent
+    ? 'Can’t find the email? Check your spam folder.'
+    : mode === 'email'
+      ? 'The link signs you in. If you are new, it makes your account too. No password to remember.'
+      : mode === 'forgot'
+        ? 'We will email you a code to set a new one.'
+        : null
 
-  return <main className="flex min-h-dvh flex-col justify-center px-5 py-10">
-    <div className="mx-auto w-full max-w-[400px]">
-      {onBack && <button type="button" onClick={onBack} className="mb-5 min-h-11 text-[13px] font-semibold text-muted hover:text-text">← Keep browsing</button>}
-      <header className="mp-rise mb-7">
-        <Logo className="mb-5 h-16 w-16" />
-        <h1 className="font-display text-[32px] font-semibold leading-tight tracking-tight">{heading}</h1>
-        <p className="mt-3 text-[15px] leading-relaxed text-muted">
-          {mode === 'email' ? sent ? <>We sent a sign-in link to <strong className="break-all font-semibold text-text">{email.trim()}</strong>. Open it on this device, or enter the 6-digit code below.</> : 'Sign in or create an account with your email. No password to remember.' : mode === 'password' ? 'Use your existing password, or switch to an email link below.' : sent ? 'Enter the code from your email and choose a new password.' : 'We’ll email you a code to reset your password.'}
+  return (
+    <div className="min-h-dvh">
+      <StatusStrip />
+      <main className="mp-column mx-auto w-full max-w-[480px] px-5 pb-16">
+        <header className="pt-safe">
+          <div className="min-h-11">{onBack && <BackButton onClick={onBack} />}</div>
+          <div className="flex items-end justify-between gap-2">
+            <h1 key={heading} className="t-h1 mp-rise min-w-0 pb-6 pt-2" style={{ fontSize: 'clamp(42px, 13.3vw, 52px)' }}>
+              {heading}
+            </h1>
+            {/* he stands on the first thing there is to fill in */}
+            <Mascot flip className="relative z-10 -mb-2.5 -mr-3 w-[clamp(118px,38.5vw,150px)] shrink-0" />
+          </div>
+        </header>
+        <form onSubmit={submit}>
+          <fieldset disabled={busy} className="bleed-x flex min-w-0 flex-col gap-0.5">
+            {sent && (
+              <p className="t-body bg-surface px-5 py-4">
+                {mode === 'email' ? (
+                  <>
+                    We sent a sign-in link to <strong className="break-all font-bold">{email.trim()}</strong>. Open it on
+                    this device, or type the 6-digit code.
+                  </>
+                ) : (
+                  <>
+                    We sent a code to <strong className="break-all font-bold">{email.trim()}</strong>.
+                  </>
+                )}
+              </p>
+            )}
+            {!sent && (
+              <Field
+                label="Email address"
+                type="email"
+                required
+                autoComplete="email"
+                autoCapitalize="none"
+                spellCheck={false}
+                value={email}
+                onChange={(e) => setEmail(e.target.value)}
+                placeholder="you@example.com"
+              />
+            )}
+            {sent && (
+              <Field
+                label="Your code"
+                digits
+                type="text"
+                required
+                inputMode="numeric"
+                pattern="[0-9]{6}"
+                maxLength={6}
+                autoComplete="one-time-code"
+                value={code}
+                onChange={(e) => setCode(e.target.value.replace(/\D/g, ''))}
+                placeholder="000000"
+              />
+            )}
+            {(mode === 'password' || (mode === 'forgot' && sent)) && (
+              <Field
+                label={mode === 'password' ? 'Password' : 'New password'}
+                type="password"
+                required
+                minLength={mode === 'forgot' ? 8 : 6}
+                autoComplete={mode === 'forgot' ? 'new-password' : 'current-password'}
+                value={password}
+                onChange={(e) => setPassword(e.target.value)}
+                placeholder={mode === 'forgot' ? 'At least 8 characters' : 'Your password'}
+              />
+            )}
+            {error && <Problem>{error}</Problem>}
+            <CtaButton type="submit" disabled={busy}>
+              {label}
+            </CtaButton>
+          </fieldset>
+        </form>
+
+        {notice && !error && (
+          <p role="status" className="t-body mt-5">
+            {notice}
+          </p>
+        )}
+        {help && <p className="t-body mt-5">{help}</p>}
+        <p className="t-small mt-3 text-muted">
+          By continuing you agree to the <TermsLinks />, including zero tolerance for objectionable content or abusive
+          users.
         </p>
-      </header>
-      <form onSubmit={submit} className="mp-rise mp-card rounded-[26px] p-5">
-        <fieldset disabled={busy} className="space-y-4">
-          {!sent && <label className="block text-[13px] font-semibold">Email address<input type="email" required autoComplete="email" autoCapitalize="none" spellCheck={false} value={email} onChange={(e) => setEmail(e.target.value)} placeholder="you@example.com" className={`mt-2 ${fieldClass}`} /></label>}
-          {sent && <label className="block text-[13px] font-semibold">{mode === 'email' ? 'Or use your email code' : 'Your reset code'}<input type="text" required inputMode="numeric" pattern="[0-9]{6}" maxLength={6} autoComplete="one-time-code" value={code} onChange={(e) => setCode(e.target.value.replace(/\D/g, ''))} placeholder="6-digit code" className={`mt-2 ${codeFieldClass}`} /></label>}
-          {(mode === 'password' || (mode === 'forgot' && sent)) && <label className="block text-[13px] font-semibold">{mode === 'password' ? 'Password' : 'New password'}<input type="password" required minLength={mode === 'forgot' ? 8 : 6} autoComplete={mode === 'forgot' ? 'new-password' : 'current-password'} value={password} onChange={(e) => setPassword(e.target.value)} placeholder={mode === 'forgot' ? 'At least 8 characters' : 'Your password'} className={`mt-2 ${fieldClass}`} /></label>}
-          {notice && !error && <p role="status" className="text-[13px] leading-snug text-teal">{notice}</p>}
-          {error && <p role="alert" className="text-[13px] leading-snug text-coral">{error}</p>}
-          <CtaButton type="submit" disabled={busy} className="min-h-12 w-full px-4 text-[14px]">{label}</CtaButton>
-        </fieldset>
-        <p className="mt-3 text-center text-[12px] leading-relaxed text-muted">By continuing you agree to the <a href={TERMS_URL} target="_blank" rel="noreferrer" className="text-teal underline">Terms of Use</a> and <a href={PRIVACY_URL} target="_blank" rel="noreferrer" className="text-teal underline">Privacy Policy</a>, including zero tolerance for objectionable content or abusive users.</p>
-        {sent && <>
-          <p className="mt-5 text-center text-[12px] text-muted">Can’t find the email? Check your spam folder.</p>
-          <button type="button" disabled={busy || resendIn > 0} onClick={() => void resend()} className="mt-1 min-h-11 w-full text-[13px] font-semibold text-teal disabled:text-muted">{action === 'resend' ? 'Sending…' : resendIn > 0 ? `Resend email in ${resendIn}s` : 'Resend email'}</button>
-          <button type="button" disabled={busy} onClick={() => switchMode(mode)} className="min-h-11 w-full text-[13px] text-muted">Use a different email</button>
-        </>}
-        {!sent && <button type="button" disabled={busy} onClick={() => switchMode(mode === 'email' ? 'password' : 'email')} className="mt-4 min-h-11 w-full text-[13px] font-semibold text-muted">{mode === 'email' ? 'Sign in with a password instead' : 'Sign in with an email link instead'}</button>}
-        {mode === 'password' && <button type="button" disabled={busy} onClick={() => switchMode('forgot')} className="min-h-11 w-full text-[13px] text-muted">Forgot your password?</button>}
-      </form>
-      {!sent && mode === 'email' && <p className="mt-5 text-center text-[13px] leading-relaxed text-muted">New here? Next, you’ll make your rubric and find a group.</p>}
+
+        <div className="mt-6">
+          {sent ? (
+            <>
+              <Action disabled={busy || resendIn > 0} icon={null} onClick={() => void resend()}>
+                {action === 'resend' ? 'Sending…' : resendIn > 0 ? `Resend email in ${resendIn}s` : 'Resend email'}
+              </Action>
+              <Action disabled={busy} onClick={() => switchMode(mode)}>
+                Use a different email
+              </Action>
+            </>
+          ) : (
+            <Action disabled={busy} onClick={() => switchMode(mode === 'email' ? 'password' : 'email')}>
+              {mode === 'email' ? 'Sign in with a password instead' : 'Sign in with an email link instead'}
+            </Action>
+          )}
+          {mode === 'password' && (
+            <Action disabled={busy} onClick={() => switchMode('forgot')}>
+              Forgot your password?
+            </Action>
+          )}
+          {/* in words as well as an arrow: an account is never the only way on */}
+          {onBack && <Action onClick={onBack}>Keep browsing</Action>}
+        </div>
+      </main>
     </div>
-  </main>
+  )
+}
+
+/**
+ * One thing to fill in, as a band: what it is stays above what you typed.
+ * `digits` sets a code large enough to check against the email at a glance.
+ */
+function Field({ label, digits = false, ...input }: { label: string; digits?: boolean } & Omit<ComponentProps<'input'>, 'className'>) {
+  return (
+    <label className="block bg-surface px-5 pb-3.5 pt-3 focus-within:[box-shadow:inset_0_0_0_3px_var(--color-text)]">
+      <span className="t-small block text-muted">{label}</span>
+      <input
+        {...input}
+        // important, because fields are held to 16px on touch screens (index.css)
+        className={`mt-1 block w-full min-w-0 bg-transparent font-extrabold [font-stretch:80%] !outline-none ${
+          digits
+            ? '!text-[60px] leading-none tracking-[.06em] placeholder:text-surface-2'
+            : 'h-9 !text-[25px] placeholder:text-muted'
+        }`}
+      />
+    </label>
+  )
 }

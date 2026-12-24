@@ -10,6 +10,9 @@
 // an explicit input type — anything absent from `RevealCardInput` physically
 // cannot leak into the image.
 
+import { filmPalette } from './filmColour'
+import { filmHueOf } from './ground'
+import { sentences } from './nightWords'
 import { formatScore } from './scoring'
 import mark from '../assets/brand/mascot.webp'
 import popcornSticker from '../assets/stickers/popcorn.webp'
@@ -21,8 +24,10 @@ export interface RevealCardInput {
   titleName: string
   titleYear: number | null
   mediaType: 'movie' | 'tv'
-  /** TMDB poster path; null falls back to the app's gradient monogram. */
+  /** TMDB poster path: the card's colour, and its picture when there is no still. */
   posterPath: string | null
+  /** The film's still. Null or absent: the upper half of the poster stands in. */
+  backdropPath?: string | null
   mashed: number | null
   /** Widest gap between two members, the one aggregate worth bragging about. */
   spread: number | null
@@ -36,17 +41,12 @@ export interface RevealCardInput {
 // feed (and an Instagram post) better than 16:9.
 const W = 1080
 const H = 1350
-const PAD = 72
+const PAD = 60
 
-const BG = '#15121b'
-const TEXT = '#f3eee5'
-const MUTED = '#9c93ab'
-const TEAL = '#51c5be'
-const GOLD = '#e7b24e'
-const CORAL = '#e07a5f'
-
-const DISPLAY = '"Bricolage Grotesque", system-ui, sans-serif'
-const MONO = '"Azeret Mono", ui-monospace, monospace'
+/** Mona Sans at one of its three widths. The shorthand, because a canvas only
+ *  takes width as a keyword and WebKit has no `fontStretch` on the context. */
+const face = (weight: number, width: 'condensed' | 'semi-condensed', px: number) =>
+  `${weight} ${width} ${px}px "Mona Sans", system-ui, sans-serif`
 
 /**
  * The card's mascot reacts to the night (DESIGN.md: the share card is the one
@@ -67,52 +67,24 @@ const STICKER_SRC: Record<CardSticker, string> = {
   skeptical: skepticalSticker,
 }
 
-/** A run of headline text and its colour: the agreed category teal, the split one coral. */
-export interface HeadlineRun {
-  text: string
-  tone: 'text' | 'teal' | 'coral'
+/** Whose night it was, as a sentence. A count, never who. */
+export function nightLine(groupName: string, raters: number): string {
+  return raters > 1 ? `${groupName} scored it blind, ${raters} of them.` : `${groupName} scored it blind.`
 }
 
-/**
- * The clash headline as coloured lines, the way the Reveal sets it in the app.
- * "United on Story. Split over Pacing." becomes two lines with the categories
- * in teal and coral; any other headline is one plain run.
- */
-export function headlineLines(headline: string): HeadlineRun[][] {
-  const m = /^United on (.+)\. Split over (.+)\.$/.exec(headline.trim())
-  if (!m) return [[{ text: headline.trim(), tone: 'text' }]]
-  return [
-    [
-      { text: 'United on ', tone: 'text' },
-      { text: m[1], tone: 'teal' },
-      { text: '.', tone: 'text' },
-    ],
-    [
-      { text: 'Split over ', tone: 'text' },
-      { text: m[2], tone: 'coral' },
-      { text: '.', tone: 'text' },
-    ],
-  ]
-}
-
-/** How far apart, in words, for the meter under the score. */
-export function spreadWord(spread: number): string {
-  if (spread < 1) return 'In sync'
-  if (spread < 3) return 'Close call'
-  return 'Split'
-}
-
-/** Load a poster for canvas use; null on any failure, never throws. */
-function loadPoster(posterPath: string): Promise<HTMLImageElement | null> {
+/** Load a film's picture for canvas use; null on any failure, never throws. */
+function loadPicture(path: string, size: 'w500' | 'w1280'): Promise<HTMLImageElement | null> {
   return new Promise((resolve) => {
     const img = new Image()
-    // image.tmdb.org serves Access-Control-Allow-Origin: *, so this keeps the
-    // canvas untainted and toBlob() legal. Without it every export would
-    // throw a SecurityError at the very last step.
+    // image.tmdb.org allows any origin, so this keeps the canvas untainted and
+    // toBlob() legal. Without it every export would throw a SecurityError at
+    // the very last step.
     img.crossOrigin = 'anonymous'
     img.onload = () => resolve(img)
     img.onerror = () => resolve(null)
-    img.src = `https://image.tmdb.org/t/p/w500${posterPath}`
+    // Its own address: TMDB only says so to a request that asks, and the page
+    // has already cached this same picture from one that did not.
+    img.src = `https://image.tmdb.org/t/p/${size}${path}?canvas`
   })
 }
 
@@ -163,28 +135,37 @@ function wrap(
   return lines
 }
 
-function roundRect(
+/** The largest size, up to `max`, at which every line fits the width. */
+function fitSize(
   ctx: CanvasRenderingContext2D,
-  x: number,
-  y: number,
-  w: number,
-  h: number,
-  r: number,
-) {
-  ctx.beginPath()
-  ctx.moveTo(x + r, y)
-  ctx.arcTo(x + w, y, x + w, y + h, r)
-  ctx.arcTo(x + w, y + h, x, y + h, r)
-  ctx.arcTo(x, y + h, x, y, r)
-  ctx.arcTo(x, y, x + w, y, r)
-  ctx.closePath()
+  lines: string[],
+  font: (px: number) => string,
+  maxWidth: number,
+  max: number,
+): number {
+  let px = max
+  const wide = () => lines.some((line) => ctx.measureText(line).width > maxWidth)
+  ctx.font = font(px)
+  while (px > 40 && wide()) {
+    px -= 4
+    ctx.font = font(px)
+  }
+  return px
+}
+
+/** Letter spacing in em; a no-op where the canvas has none (older WebKit). */
+function track(ctx: CanvasRenderingContext2D, px: number, em: number) {
+  ctx.letterSpacing = `${(px * em).toFixed(1)}px`
 }
 
 /**
- * Draw the card. Fonts come from the Google Fonts CDN, so `document.fonts.ready`
- * matters: without it the first draw silently falls back to a system face and
- * the card ships in the wrong typeface. Offline it degrades to that fallback
- * rather than failing, which is the right trade for a share button.
+ * Draw the card: the lit page, the size of a post. The photograph, the Mashed
+ * as large as it goes, what it came down to, in the film's own colour.
+ *
+ * Fonts come from the Google Fonts CDN, so loading them first matters: without
+ * it the first draw silently falls back to a system face and the card ships in
+ * the wrong typeface. Offline it degrades to that fallback rather than
+ * failing, which is the right trade for a share button.
  */
 export async function renderRevealCard(input: RevealCardInput): Promise<Blob> {
   const canvas = document.createElement('canvas')
@@ -193,220 +174,129 @@ export async function renderRevealCard(input: RevealCardInput): Promise<Blob> {
   const ctx = canvas.getContext('2d')
   if (!ctx) throw new Error('Could not draw the card')
 
-  await document.fonts.ready.catch(() => undefined)
-  const [poster, logo, sticker] = await Promise.all([
-    input.posterPath ? loadPoster(input.posterPath) : Promise.resolve(null),
+  const [hue, still, logo, sticker] = await Promise.all([
+    filmHueOf(input.posterPath),
+    input.backdropPath
+      ? loadPicture(input.backdropPath, 'w1280')
+      : input.posterPath
+        ? loadPicture(input.posterPath, 'w500')
+        : Promise.resolve(null),
     loadAsset(mark),
     loadAsset(STICKER_SRC[cardSticker(input.mashed, input.spread)]),
+    Promise.all([face(900, 'condensed', 100), face(650, 'semi-condensed', 40)].map((f) => document.fonts.load(f))).catch(
+      () => undefined,
+    ),
   ])
+  const { lit, step, ink } = filmPalette(hue)
+  const lines = input.headline ? sentences(input.headline) : []
 
-  // ---- background: the poster, blurred into a wash, fading to the app's ink ----
-  ctx.fillStyle = BG
+  ctx.fillStyle = lit
   ctx.fillRect(0, 0, W, H)
-  if (poster) {
-    // Blur by shrinking then stretching: the canvas `filter` property is not
-    // in every WebKit the app runs in, but resampling a 24px image is.
-    const tiny = document.createElement('canvas')
-    tiny.width = 24
-    tiny.height = 36
-    tiny.getContext('2d')?.drawImage(poster, 0, 0, 24, 36)
-    ctx.save()
-    ctx.globalAlpha = 0.6
-    ctx.imageSmoothingEnabled = true
-    ctx.imageSmoothingQuality = 'high'
-    ctx.drawImage(tiny, -60, -90, W + 120, H * 0.9)
-    ctx.restore()
-  }
-  const fade = ctx.createLinearGradient(0, 0, 0, H)
-  fade.addColorStop(0, 'rgba(21, 18, 27, 0.35)')
-  fade.addColorStop(0.5, 'rgba(21, 18, 27, 0.82)')
-  fade.addColorStop(0.72, BG)
-  fade.addColorStop(1, BG)
-  ctx.fillStyle = fade
-  ctx.fillRect(0, 0, W, H)
-  const glow = ctx.createRadialGradient(790, 372, 20, 790, 372, 520)
-  glow.addColorStop(0, 'rgba(81, 197, 190, 0.22)')
-  glow.addColorStop(1, 'rgba(81, 197, 190, 0)')
-  ctx.fillStyle = glow
-  ctx.fillRect(0, 0, W, H)
-
-  // ---- header: what this is, and whose night ----
   ctx.textBaseline = 'alphabetic'
   ctx.textAlign = 'left'
-  ctx.font = `700 24px ${MONO}`
-  ctx.letterSpacing = '6px'
-  ctx.fillStyle = TEAL
-  ctx.fillText('THE REVEAL', PAD, 96)
-  ctx.textAlign = 'right'
-  ctx.fillStyle = TEXT
-  const group = input.groupName.toUpperCase()
-  ctx.fillText(group.length > 22 ? `${group.slice(0, 21)}…` : group, W - PAD, 96)
-  ctx.letterSpacing = '0px'
 
-  // ---- the poster, tipped like a card on a table ----
-  const pw = 380
-  const ph = 570
-  const px = PAD
-  const py = 150
-  ctx.save()
-  ctx.translate(px + pw / 2, py + ph / 2)
-  ctx.rotate((-3 * Math.PI) / 180)
-  ctx.shadowColor = 'rgba(0, 0, 0, 0.65)'
-  ctx.shadowBlur = 60
-  ctx.shadowOffsetY = 28
-  roundRect(ctx, -pw / 2, -ph / 2, pw, ph, 26)
-  ctx.fillStyle = '#271f31'
-  ctx.fill()
-  ctx.shadowColor = 'transparent'
-  ctx.clip()
-  if (poster) {
-    ctx.drawImage(poster, -pw / 2, -ph / 2, pw, ph)
-  } else {
-    const grad = ctx.createLinearGradient(-pw / 2, -ph / 2, pw / 2, ph / 2)
-    grad.addColorStop(0, GOLD)
-    grad.addColorStop(1, CORAL)
-    ctx.fillStyle = grad
-    ctx.fillRect(-pw / 2, -ph / 2, pw, ph)
-    ctx.fillStyle = BG
-    ctx.font = `700 160px ${DISPLAY}`
-    ctx.textAlign = 'center'
-    ctx.textBaseline = 'middle'
-    ctx.fillText(input.titleName.charAt(0).toUpperCase(), 0, 0)
-    ctx.textBaseline = 'alphabetic'
-  }
-  ctx.restore()
-
-  // ---- the Mashed number in its ring. Always teal (locked identity). ----
-  const cx = 790
-  const cy = 372
-  const r = 178
-  ctx.lineCap = 'round'
-  ctx.lineWidth = 24
-  ctx.strokeStyle = 'rgba(243, 238, 229, 0.08)'
-  ctx.beginPath()
-  ctx.arc(cx, cy, r, 0, Math.PI * 2)
-  ctx.stroke()
-  if (input.mashed !== null) {
-    const share = Math.max(0.02, Math.min(1, input.mashed / 10))
+  // ---- the photograph, edge to edge ----
+  const photo = lines.length > 1 ? 416 : 520
+  if (still) {
+    const scale = Math.max(W / still.naturalWidth, photo / still.naturalHeight)
+    const w = still.naturalWidth * scale
+    const h = still.naturalHeight * scale
+    // faces sit in the upper part of a still, and higher still on a poster
+    const top = (h - photo) * (input.backdropPath ? 0.3 : 0.05)
     ctx.save()
-    ctx.shadowColor = 'rgba(81, 197, 190, 0.75)'
-    ctx.shadowBlur = 36
-    ctx.strokeStyle = TEAL
     ctx.beginPath()
-    ctx.arc(cx, cy, r, -Math.PI / 2, -Math.PI / 2 + share * Math.PI * 2)
-    ctx.stroke()
+    ctx.rect(0, 0, W, photo)
+    ctx.clip()
+    ctx.drawImage(still, (W - w) / 2, -top, w, h)
     ctx.restore()
+  } else {
+    // no picture anywhere: the name is the picture
+    ctx.fillStyle = step
+    ctx.fillRect(0, 0, W, photo)
+    ctx.fillStyle = ink
+    const poster = (size: number) => face(900, 'condensed', size)
+    let size = 196
+    let name: string[] = []
+    do {
+      size -= 8
+      ctx.font = poster(size)
+      track(ctx, size, -0.03)
+      name = wrap(ctx, input.titleName, W - PAD * 2, 4)
+    } while (size > 72 && (name.length * size * 0.88 > photo - 110 || name.some((l) => ctx.measureText(l).width > W - PAD * 2)))
+    name.forEach((line, i) => ctx.fillText(line, PAD, photo - 44 - (name.length - 1 - i) * size * 0.88))
   }
-  ctx.textAlign = 'center'
-  ctx.fillStyle = TEAL
-  ctx.font = `700 ${input.mashed === null ? 64 : 150}px ${DISPLAY}`
-  ctx.fillText(input.mashed === null ? 'No score' : formatScore(input.mashed), cx, cy + 50)
-  ctx.font = `700 22px ${MONO}`
-  ctx.letterSpacing = '8px'
-  ctx.fillStyle = MUTED
-  ctx.fillText('MASHED', cx + 4, cy + 100)
-  ctx.letterSpacing = '0px'
 
-  // ---- the mascot, reacting to the night from beside the ring ----
-  // Sized and placed to clear both the ring above and a two-line title below.
+  // ---- the Mashed, as large as it goes ----
+  ctx.fillStyle = ink
+  const number = input.mashed === null ? 'None' : formatScore(input.mashed)
+  let px = 584
+  const numberFont = (size: number) => face(900, 'condensed', size)
+  do {
+    px -= 4
+    ctx.font = numberFont(px)
+    track(ctx, px, -0.045)
+  } while (px > 200 && ctx.measureText(number).width > 640)
+  const cap = ctx.measureText('7').actualBoundingBoxAscent
+  const base = photo + 58 + cap
+  // the first digit's own left edge on the margin, not its side bearing
+  ctx.fillText(number, PAD - 8 + ctx.measureText(number).actualBoundingBoxLeft, base)
+  const after = PAD + ctx.measureText(number).width + 24
+  ctx.font = face(850, 'condensed', 60)
+  track(ctx, 60, -0.01)
+  ctx.fillText('Mashed', after, base)
+
+  // ---- the mascot, reacting to the number from beside it ----
   if (sticker) {
-    const sh = 220
-    const sw = Math.round((sh * sticker.naturalWidth) / sticker.naturalHeight)
-    ctx.save()
-    ctx.translate(W - 56 - sw / 2, 642)
-    ctx.rotate((7 * Math.PI) / 180)
-    ctx.shadowColor = 'rgba(0, 0, 0, 0.55)'
-    ctx.shadowBlur = 30
-    ctx.shadowOffsetY = 14
-    ctx.drawImage(sticker, -sw / 2, -sh / 2, sw, sh)
-    ctx.restore()
+    const room = W - after - 24
+    const sh = Math.min(cap - 60, (room * sticker.naturalHeight) / sticker.naturalWidth)
+    const sw = (sh * sticker.naturalWidth) / sticker.naturalHeight
+    ctx.drawImage(sticker, after + (room - sw) / 2, base - 76 - sh, sw, sh)
   }
 
-  // ---- title ----
-  let y = 852
-  ctx.textAlign = 'left'
-  ctx.fillStyle = TEXT
-  ctx.font = `700 66px ${DISPLAY}`
-  const titleLines = wrap(ctx, input.titleName, W - PAD * 2, 2)
-  for (const line of titleLines) {
+  // ---- what it was, and what it came down to ----
+  let y = base + 74
+  const about = (size: number) => face(700, 'semi-condensed', size)
+  ctx.font = about(44)
+  track(ctx, 44, -0.005)
+  const title = still
+    ? `${input.titleName}${input.titleYear ? `, ${input.titleYear}` : ''}`
+    : `${input.mediaType === 'movie' ? 'Film' : 'Show'}${input.titleYear ? `, ${input.titleYear}` : ''}`
+  for (const line of wrap(ctx, title, W - PAD * 2, lines.length > 1 ? 1 : 2)) {
     ctx.fillText(line, PAD, y)
-    y += 72
+    y += 50
   }
-  ctx.fillStyle = MUTED
-  ctx.font = `400 26px ${MONO}`
-  ctx.letterSpacing = '3px'
-  const meta = [input.mediaType === 'movie' ? 'FILM' : 'TV', input.titleYear ?? '', `${input.raters} SCORED BLIND`]
-    .filter(Boolean)
-    .join(', ')
-  ctx.fillText(meta, PAD, y - 22)
-  ctx.letterSpacing = '0px'
-  y += 58
-
-  // ---- the headline: the disagreement, which is the whole point ----
-  if (input.headline) {
-    for (const runs of headlineLines(input.headline)) {
-      // shrink a long line to fit rather than wrapping it mid-category
-      let size = 50
-      const width = () => runs.reduce((sum, run) => sum + ctx.measureText(run.text).width, 0)
-      ctx.font = `600 ${size}px ${DISPLAY}`
-      while (width() > W - PAD * 2 && size > 30) {
-        size -= 2
-        ctx.font = `600 ${size}px ${DISPLAY}`
-      }
-      let x = PAD
-      for (const run of runs) {
-        ctx.fillStyle = run.tone === 'teal' ? TEAL : run.tone === 'coral' ? CORAL : TEXT
-        ctx.fillText(run.text, x, y)
-        x += ctx.measureText(run.text).width
-      }
-      y += size + 14
+  if (lines.length > 0) {
+    const headline = (size: number) => face(900, 'condensed', size)
+    track(ctx, 104, -0.022)
+    const size = fitSize(ctx, lines, headline, W - PAD * 2, 104)
+    track(ctx, size, -0.022)
+    y += size * 0.62
+    for (const line of lines) {
+      ctx.fillText(line, PAD, y)
+      y += size * 0.95
     }
-    y += 18
   }
 
-  // ---- how far apart: one aggregate, never whose card was where ----
-  if (input.spread !== null && y < H - 190) {
-    ctx.font = `700 22px ${MONO}`
-    ctx.letterSpacing = '5px'
-    ctx.fillStyle = MUTED
-    ctx.fillText(`SPREAD ${formatScore(input.spread)}`, PAD, y)
-    ctx.textAlign = 'right'
-    ctx.fillStyle = input.spread >= 3 ? CORAL : TEAL
-    ctx.fillText(spreadWord(input.spread).toUpperCase(), W - PAD, y)
-    ctx.textAlign = 'left'
-    ctx.letterSpacing = '0px'
-    const barY = y + 22
-    const barW = W - PAD * 2
-    roundRect(ctx, PAD, barY, barW, 14, 7)
-    ctx.fillStyle = 'rgba(243, 238, 229, 0.08)'
-    ctx.fill()
-    const fill = Math.max(14, barW * Math.min(1, input.spread / 9))
-    const ramp = ctx.createLinearGradient(PAD, 0, PAD + barW, 0)
-    ramp.addColorStop(0, TEAL)
-    ramp.addColorStop(0.45, GOLD)
-    ramp.addColorStop(1, CORAL)
-    roundRect(ctx, PAD, barY, fill, 14, 7)
-    ctx.fillStyle = ramp
-    ctx.fill()
-  }
-
-  // ---- footer: the brand, and where to find it ----
-  const footY = H - 64
-  let wordX = PAD
+  // ---- the foot: whose night, and where this came from ----
+  const foot = H - 52
+  let x = PAD
   if (logo) {
-    const lh = 64
-    const lw = Math.round((lh * logo.naturalWidth) / logo.naturalHeight)
-    ctx.drawImage(logo, PAD, footY - lh + 14, lw, lh)
-    wordX = PAD + lw + 14
+    const lh = 72
+    const lw = (lh * logo.naturalWidth) / logo.naturalHeight
+    ctx.drawImage(logo, PAD, foot - lh + 18, lw, lh)
+    x = PAD + lw + 16
   }
-  ctx.textAlign = 'left'
-  ctx.fillStyle = TEXT
-  ctx.font = `700 32px ${DISPLAY}`
-  ctx.fillText('Mash Potato', wordX, footY)
+  ctx.font = face(850, 'condensed', 38)
+  track(ctx, 38, -0.005)
+  ctx.fillText('mashpotato.app', x, foot)
+  const left = x + ctx.measureText('mashpotato.app').width + 40
   ctx.textAlign = 'right'
-  ctx.fillStyle = MUTED
-  ctx.font = `400 24px ${MONO}`
-  ctx.fillText('mashpotato.app', W - PAD, footY)
+  ctx.font = face(600, 'semi-condensed', 30)
+  track(ctx, 30, 0)
+  // a long group name keeps its name and loses the count
+  const whose = [nightLine(input.groupName, input.raters), nightLine(input.groupName, 1), input.groupName]
+  const room = W - PAD - left
+  ctx.fillText(whose.find((t) => ctx.measureText(t).width <= room) ?? wrap(ctx, input.groupName, room, 1)[0] ?? '', W - PAD, foot)
 
   return new Promise<Blob>((resolve, reject) => {
     canvas.toBlob(

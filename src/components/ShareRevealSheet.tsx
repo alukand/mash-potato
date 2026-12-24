@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react'
-import { Sheet } from './Sheet'
+import { Sheet, SheetHead } from './Sheet'
 import {
   cardShareMode,
   downloadRevealCard,
@@ -8,7 +8,8 @@ import {
 } from '../lib/shareCard'
 import type { RevealCardInput } from '../lib/shareCard'
 import { formatScore } from '../lib/scoring'
-import { CtaButton } from './ui'
+import { CtaButton, Problem } from './ui'
+import { saidWhy } from '../lib/saidWhy'
 
 interface ShareRevealSheetProps {
   card: RevealCardInput
@@ -41,24 +42,26 @@ export function ShareRevealSheet({ card, onClose }: ShareRevealSheetProps) {
 
   // Keyed on what the card says, not on the object: the panel hands over a
   // fresh literal on every render, and each one used to redraw the image.
-  const { groupName, titleName, titleYear, mediaType, posterPath, mashed, spread, raters, headline } = card
+  const { groupName, titleName, titleYear, mediaType, posterPath, backdropPath, mashed, spread, raters, headline } = card
   useEffect(() => {
+    // the still is still being looked up; drawing now would only draw it twice
+    if (backdropPath === undefined && posterPath) return
     let cancelled = false
     let url: string | null = null
-    renderRevealCard({ groupName, titleName, titleYear, mediaType, posterPath, mashed, spread, raters, headline })
+    renderRevealCard({ groupName, titleName, titleYear, mediaType, posterPath, backdropPath, mashed, spread, raters, headline })
       .then((blob) => {
         if (cancelled) return
         url = URL.createObjectURL(blob)
         setPreview({ blob, url })
       })
       .catch((err) => {
-        if (!cancelled) setError(err instanceof Error ? err.message : 'Could not draw the card')
+        if (!cancelled) setError(saidWhy(err, 'The card could not be drawn.'))
       })
     return () => {
       cancelled = true
       if (url) URL.revokeObjectURL(url)
     }
-  }, [groupName, titleName, titleYear, mediaType, posterPath, mashed, spread, raters, headline])
+  }, [groupName, titleName, titleYear, mediaType, posterPath, backdropPath, mashed, spread, raters, headline])
 
   async function handleShare() {
     if (!preview || busy) return
@@ -71,99 +74,67 @@ export function ShareRevealSheet({ card, onClose }: ShareRevealSheetProps) {
     } catch (err) {
       // A cancelled share sheet rejects too; that is not an error worth shouting.
       const message = err instanceof Error ? err.message : ''
-      if (!/abort|cancel/i.test(message)) setError(message || 'Could not share the card')
+      if (!/abort|cancel/i.test(message)) setError(saidWhy(err, 'The card could not be shared. Try again.'))
     } finally {
       setBusy(false)
     }
   }
 
   return (
-    <Sheet label="Share this reveal" onClose={onClose}>
-      <div className="flex items-start justify-between gap-3">
-        <div className="min-w-0">
-          <h2 className="font-display text-[20px] font-semibold leading-tight">
-            Share this reveal
-          </h2>
-          <p className="mt-0.5 text-[13px] leading-snug text-muted">
-            Your group&apos;s score and the split. No names, no one&apos;s individual scores.
-          </p>
-        </div>
-        <button
-          type="button"
-          data-sheet-close
-          aria-label="Close"
-          className="grid h-11 w-11 shrink-0 place-items-center rounded-full border border-line text-muted transition-colors hover:text-text active:bg-surface-2"
-        >
-          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" aria-hidden>
-            <path d="M6 6l12 12M18 6 6 18" />
-          </svg>
-        </button>
-      </div>
+    <Sheet label="Share this night" onClose={onClose}>
+      <SheetHead note="The group's score and the split. No names, no one's own scores.">Share this night</SheetHead>
 
-      <div className="mt-4 flex justify-center">
+      {/* the card is the colour of this sheet: a dark band shows where it ends */}
+      <div className="bleed-x flex justify-center bg-dim py-6 text-light">
         {preview ? (
           <img
             src={preview.url}
             alt={`Shareable card: ${card.titleName}, mashed ${
               card.mashed === null ? 'unscored' : formatScore(card.mashed)
             }`}
-            className="w-[62%] rounded-2xl border border-line/60"
+            className="mp-view-enter w-[62%]"
           />
         ) : (
-          <div className="grid aspect-[4/5] w-[62%] place-items-center rounded-2xl border border-line/60 bg-surface-2">
-            <p className="font-mono text-[10px] uppercase tracking-[0.14em] text-muted">
-              {error ? 'no card' : 'drawing…'}
-            </p>
+          <div role="status" className={`grid aspect-[4/5] w-[62%] place-items-center ${error ? 'bg-surface' : 'mp-skeleton'}`}>
+            <span className="t-row relative z-10">{error ? 'No card' : 'Drawing it…'}</span>
           </div>
         )}
       </div>
 
-      {error && (
-        <p role="alert" className="mt-3 text-center text-[12px] leading-snug text-coral">
-          {error}
+      {error && <Problem className="bleed-x mt-4">{error}</Problem>}
+      {done && (
+        <p role="status" className="t-row mt-4 text-center">
+          {done}
         </p>
       )}
-      {done && (
-        <p className="mt-3 text-center text-[12px] leading-snug text-teal">{done}</p>
-      )}
 
-      <div className="mt-5 flex flex-col gap-2.5 pb-5">
+      <div className="bleed-x flex flex-col gap-0.5">
         {mode !== 'download' && (
-          <CtaButton
-            tone="teal"
-            onClick={() => void handleShare()}
-            disabled={!preview || busy || mode === null}
-            className="w-full py-3.5 text-[14px]"
-          >
-            {busy ? 'Opening…' : mode === 'native' ? 'Share or save the card' : 'Share the card'}
+          <CtaButton onClick={() => void handleShare()} disabled={!preview || busy || mode === null}>
+            {busy ? 'Opening…' : mode === 'native' ? 'Share or save it' : 'Share it'}
           </CtaButton>
         )}
         {/* The phone's share sheet already saves to Photos (Save Image), so
             only the web gets a separate save. */}
         {mode !== 'native' && mode !== null && (
-          <button
-            type="button"
+          <CtaButton
+            tone={mode === 'download' ? 'main' : 'quiet'}
             disabled={!preview}
             onClick={() => {
               if (!preview) return
               downloadRevealCard(preview.blob, fileName)
               setDone('Saved to your downloads.')
             }}
-            className={`w-full rounded-full py-3.5 text-[14px] font-semibold transition-colors disabled:opacity-50 ${
-              mode === 'download'
-                ? 'bg-teal text-bg'
-                : 'border border-line text-muted hover:border-teal/50 hover:text-text'
-            }`}
           >
             Save the image
-          </button>
-        )}
-        {mode === 'native' && (
-          <p className="text-center text-[12px] leading-snug text-muted">
-            Post it to X or Instagram, or tap Save Image to keep it in Photos.
-          </p>
+          </CtaButton>
         )}
       </div>
+      {mode === 'native' && (
+        <p className="t-small mt-3 text-muted">
+          Post it to X or Instagram, or tap Save Image to keep it in Photos.
+        </p>
+      )}
     </Sheet>
   )
 }

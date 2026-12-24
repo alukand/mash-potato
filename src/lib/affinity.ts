@@ -129,6 +129,62 @@ export function commonGround(agreement: PairAgreement): CategoryGap | null {
   return eligible.reduce((best, c) => (c.meanGap < best.meanGap ? c : best))
 }
 
+/**
+ * Below this two people are genuinely close on a category; above it, calling
+ * it agreement would be a lie. `commonGround` returns the LEAST bad category,
+ * which for a real mismatch can still be five points wide: "you agree on
+ * Acting, 4.7 apart" is nonsense, so the wording has to earn itself.
+ */
+const AGREEMENT_GAP = 1.6
+/** Below this a "clash" is not a clash, it is rounding. */
+export const CLASH_GAP = 1.5
+
+/**
+ * How close two people sit, said in words rather than a bare number: "0.6
+ * apart" means nothing to anyone who has not been staring at this data.
+ */
+export function closenessWord(meanGap: number): string {
+  if (meanGap < 0.8) return 'Joined at the hip'
+  if (meanGap < 1.6) return 'Usually on the same page'
+  if (meanGap < 2.6) return 'Often a bit apart'
+  return 'Rarely in the same room'
+}
+
+/** What a pair agrees on and what they clash on, as a sentence. Empty with too little to say. */
+export function whereTheyMeet(agreement: PairAgreement): string {
+  const common = commonGround(agreement)
+  const sore = sorestSpot(agreement)
+  const clash = sore && sore.category !== common?.category && sore.meanGap >= CLASH_GAP ? sore.label : null
+  if (!common) return ''
+  if (common.meanGap > AGREEMENT_GAP) {
+    return `The closest you get is ${common.label}.${clash ? ` You clash on ${clash}.` : ''}`
+  }
+  return `You agree on ${common.label}${clash ? ` and clash on ${clash}` : ''}.`
+}
+
+/** One night between two people: the number each gave it. */
+export interface NightApart<N extends HistoryNight> {
+  night: N
+  a: number
+  b: number
+  gap: number
+}
+
+/** The nights two people both scored, the ones they split on hardest first. */
+export function nightsApart<N extends HistoryNight>(nights: N[], memberA: string, memberB: string): NightApart<N>[] {
+  return nights
+    .flatMap((night) => {
+      const cardA = lockedCard(night, memberA)
+      const cardB = lockedCard(night, memberB)
+      if (!cardA || !cardB) return []
+      const weights = Object.fromEntries(night.rubric.map((e) => [e.key, e.weight]))
+      const a = memberWeightedScore(cardA.scores, weights)
+      const b = memberWeightedScore(cardB.scores, weights)
+      return [{ night, a, b, gap: Math.abs(a - b) }]
+    })
+    .sort((x, y) => y.gap - x.gap)
+}
+
 export interface Twin {
   memberId: string
   agreement: PairAgreement

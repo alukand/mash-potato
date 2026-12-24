@@ -2,33 +2,40 @@ import { useState } from 'react'
 import { setGroupGames } from '../lib/api'
 import type { GroupInfo } from '../lib/api'
 import type { TakesMode } from '../lib/roundGames'
+import { ChoiceBands } from './ChoiceBands'
+import { SettingLine } from './SettingLine'
+import type { LineState } from './SettingLine'
+import { Problem, Switch } from './ui'
+import { saidWhy } from '../lib/saidWhy'
 
 // How this group plays its rounds (20261003120000): the fight over the
 // biggest split, and the best-take vote. The owner switches them; everyone
-// else reads how it is set. Mounted with a per-group key, so the local copy
-// starts fresh for each group.
+// else reads how it is set.
 
-const TAKES_OPTIONS: { mode: TakesMode; label: string; blurb: string }[] = [
-  { mode: 'off', label: 'Off', blurb: 'No takes. The scorecard keeps its one-liner.' },
+const TAKES: { value: TakesMode; name: string; note: string }[] = [
+  { value: 'off', name: 'Off', note: 'No takes. The card keeps its one sentence.' },
   {
-    mode: 'blind',
-    label: 'Blind',
-    blurb: "Written with your scorecard and sealed like your scores. Everyone's drops at the reveal.",
+    value: 'blind',
+    name: 'Blind',
+    note: "Written with your card and sealed like your scores. Everyone's come out at the Reveal.",
   },
   {
-    mode: 'after',
-    label: 'After the reveal',
-    blurb: 'Written once the scores are out, so a take can answer the reveal.',
+    value: 'after',
+    name: 'After the Reveal',
+    note: 'Written once the scores are out, so a take can answer them.',
   },
 ]
 
 export function GroupGamesSettings({
   group,
   isOwner,
+  owner,
   onChanged,
-}: {
+  ...line
+}: LineState & {
   group: GroupInfo
   isOwner: boolean
+  owner: string
   /** Refetch the group list so every screen sees the new settings. */
   onChanged: () => Promise<void>
 }) {
@@ -50,7 +57,7 @@ export function GroupGamesSettings({
     } catch (err) {
       setFights(before.fights)
       setTakesMode(before.takesMode)
-      setError(err instanceof Error ? err.message : 'Could not change the games.')
+      setError(saidWhy(err, 'That did not change. Try again.'))
       setBusy(false)
       return
     }
@@ -67,103 +74,59 @@ export function GroupGamesSettings({
     }
   }
 
-  const pill = (on: boolean) =>
-    `min-h-11 flex-1 rounded-full border px-3 text-[13px] font-semibold transition-colors disabled:opacity-60 ${
-      on ? 'border-teal/50 bg-teal/10 text-teal' : 'border-line text-muted hover:text-text active:bg-surface-2'
-    }`
-
+  const takes = takesMode !== 'off'
+  const take = TAKES.find((t) => t.value === takesMode)
   return (
-    <section className="mp-rise mt-7" style={{ animationDelay: '110ms' }}>
-      <div className="mb-3 flex items-baseline justify-between px-1">
-        <p className="text-[11px] font-semibold uppercase tracking-[0.2em] text-muted">Round games</p>
-      </div>
-      <div className="mp-card rounded-[26px] p-5">
-        <p className="text-[14px] font-semibold">Fight over the biggest split</p>
-        <p className="mt-1 text-[13px] leading-snug text-muted">
-          When a reveal splits three points or more on one category, the top and bottom scores
-          each make one argument and everyone else who played picks the winner. It needs three
-          locked cards: two to fight, one to judge.
-        </p>
+    <SettingLine
+      name="After the Reveal"
+      value={fights && takes ? 'Fights and takes' : fights ? 'Fights' : takes ? 'Takes' : 'Just the scores'}
+      {...line}
+    >
+      <div className="flex items-center justify-between gap-4">
+        <h3 className="t-h3 min-w-0">A fight over the biggest split</h3>
         {isOwner ? (
-          <div role="radiogroup" aria-label="Fights" className="mt-3 flex gap-2">
-            {[true, false].map((value) => (
-              <button
-                key={String(value)}
-                type="button"
-                role="radio"
-                aria-checked={fights === value}
-                disabled={busy}
-                onClick={() =>
-                  fights !== value &&
-                  void save({ fights: value }, value ? 'Fights are on.' : 'Fights are off.')
-                }
-                className={pill(fights === value)}
-              >
-                {value ? 'On' : 'Off'}
-              </button>
-            ))}
-          </div>
+          <Switch
+            checked={fights}
+            disabled={busy}
+            label="A fight over the biggest split"
+            onChange={(on) => void save({ fights: on }, on ? 'Fights are on.' : 'Fights are off.')}
+          />
         ) : (
-          <p className="mt-2 font-mono text-[10px] uppercase tracking-[0.14em] text-teal">
-            {fights ? 'On' : 'Off'}
-          </p>
-        )}
-
-        <div className="mt-5 border-t border-line/50 pt-4">
-          <p className="text-[14px] font-semibold">Best take</p>
-          <p className="mt-1 text-[13px] leading-snug text-muted">
-            Everyone writes a take and the group votes on the best one. Votes stay sealed and
-            close a day after the reveal.
-          </p>
-          {isOwner ? (
-            <div role="radiogroup" aria-label="Best take" className="mt-3 flex gap-2">
-              {TAKES_OPTIONS.map((o) => (
-                <button
-                  key={o.mode}
-                  type="button"
-                  role="radio"
-                  aria-checked={takesMode === o.mode}
-                  disabled={busy}
-                  onClick={() =>
-                    takesMode !== o.mode &&
-                    void save(
-                      { takesMode: o.mode },
-                      o.mode === 'off' ? 'Takes are off.' : 'Saved. It starts with the next round.',
-                    )
-                  }
-                  className={pill(takesMode === o.mode)}
-                >
-                  {o.label}
-                </button>
-              ))}
-            </div>
-          ) : (
-            <p className="mt-2 font-mono text-[10px] uppercase tracking-[0.14em] text-teal">
-              {TAKES_OPTIONS.find((o) => o.mode === takesMode)?.label}
-            </p>
-          )}
-          <p className="mt-2 text-[12px] leading-snug text-muted">
-            {TAKES_OPTIONS.find((o) => o.mode === takesMode)?.blurb} A round keeps the setting it
-            started with.
-          </p>
-        </div>
-
-        {!isOwner && (
-          <p className="mt-4 text-[12px] leading-snug text-muted">
-            The group owner sets these.
-          </p>
-        )}
-        {error && (
-          <p role="alert" className="mt-3 text-[13px] leading-snug text-coral">
-            {error}
-          </p>
-        )}
-        {savedNote && !error && (
-          <p role="status" className="mp-save-confirm mt-3 text-[13px] leading-snug text-teal">
-            {savedNote}
-          </p>
+          <span className="t-row shrink-0">{fights ? 'On' : 'Off'}</span>
         )}
       </div>
-    </section>
+      <p className="t-body mt-1.5 text-muted">
+        When a Reveal splits by three points or more on one category, the top and the bottom score each make one argument,
+        and everyone else who played picks the winner. It takes three locked cards: two to fight, one to judge.
+      </p>
+
+      <h3 className="t-h3 pt-8">The best take</h3>
+      <p className="t-body mt-1.5 text-muted">
+        Everyone writes one and the group votes for the best. Votes stay sealed, and close a day after the Reveal.
+      </p>
+      {isOwner ? (
+        <>
+          <ChoiceBands
+            label="The best take"
+            value={takesMode}
+            options={TAKES}
+            disabled={busy}
+            onChange={(next) => void save({ takesMode: next }, next === 'off' ? 'Takes are off.' : 'Saved. It starts with the next round.')}
+            className="mt-3"
+          />
+          <p className="t-small mt-2.5 text-muted">A round keeps the setting it started with.</p>
+        </>
+      ) : (
+        <p className="t-body mt-3">
+          <span className="font-bold">{take?.name}.</span> {take?.note} {owner} sets both of these.
+        </p>
+      )}
+      {error && <Problem className="bleed-x mt-3">{error}</Problem>}
+      {savedNote && !error && (
+        <p role="status" className="mp-save-confirm t-body mt-3 !font-bold">
+          {savedNote}
+        </p>
+      )}
+    </SettingLine>
   )
 }

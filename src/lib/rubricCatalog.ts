@@ -92,6 +92,23 @@ export const DEFAULT_WEIGHTS: Record<string, number> = {
   emotionalImpact: 25,
 }
 
+/** The weight a full-width band stands for. Few pass 60, so 30 is half a page. */
+export const weightScale = (rows: { weight: number }[]): number => Math.max(60, ...rows.map((r) => r.weight))
+
+/**
+ * A rubric in a sentence: "Story counts most, then Acting and Cinematography."
+ * Three names say more about someone's taste than seven percentages.
+ */
+export function rubricLine(rows: { label: string; weight: number; enabled: boolean; sort: number }[]): string {
+  const on = rows.filter((r) => r.enabled && r.weight > 0).sort((a, b) => b.weight - a.weight || a.sort - b.sort)
+  if (on.length === 0) return 'Nothing counts yet.'
+  if (on.length === 1) return `Only ${on[0].label} counts.`
+  if (on[0].weight === on[on.length - 1].weight) return `${on.length} categories, all counting the same.`
+  const [first, second, third] = on
+  if (first.weight === second.weight) return `${first.label} and ${second.label} count most.`
+  return `${first.label} counts most, then ${third ? `${second.label} and ${third.label}` : second.label}.`
+}
+
 /** The default rubric as ordered snapshot entries (base six + default weights). */
 export function defaultRubricEntries(): SessionRubricEntry[] {
   return BASE_CATEGORIES.map((c) => ({

@@ -142,9 +142,9 @@ describe('clocks', () => {
   const now = Date.parse('2026-10-03T12:00:00Z')
 
   it('counts down in hours, then minutes', () => {
-    expect(untilLabel('2026-10-04T02:30:00Z', now)).toBe('14h')
-    expect(untilLabel('2026-10-03T12:25:00Z', now)).toBe('25m')
-    expect(untilLabel('2026-10-03T12:00:20Z', now)).toBe('1m')
+    expect(untilLabel('2026-10-04T02:30:00Z', now)).toBe('14 hours')
+    expect(untilLabel('2026-10-03T12:25:00Z', now)).toBe('25 minutes')
+    expect(untilLabel('2026-10-03T12:00:20Z', now)).toBe('1 minute')
     expect(untilLabel('2026-10-03T11:00:00Z', now)).toBe('closed')
     expect(untilLabel('not a date', now)).toBe('closed')
   })

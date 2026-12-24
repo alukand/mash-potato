@@ -1,39 +1,42 @@
 import { useEffect, useState } from 'react'
-import {
-  deletePlaylist,
-  duplicatePlaylist,
-  fetchPlaylist,
-  removeTitleFromPlaylist,
-  updatePlaylist,
-} from '../lib/api'
+import { deletePlaylist, duplicatePlaylist, fetchPlaylist, removeTitleFromPlaylist, updatePlaylist } from '../lib/api'
 import type { GroupInfo, PlaylistDetail } from '../lib/api'
+import { useGround } from '../lib/ground'
+import type { OpenTitle } from '../lib/urlState'
+import { Ask } from '../components/Ask'
+import { FitTitle } from '../components/FitTitle'
+import { LoadingCards } from '../components/Moments'
 import { PosterGrid } from '../components/PosterGrid'
-import { GroupMark, fieldClassSm } from '../components/ui'
+import { SettingLine } from '../components/SettingLine'
+import { Sticker } from '../components/Sticker'
+import { Action, BackButton, Chevron, CtaButton, GroupMark, Problem, SettingsButton, Switch, fieldClass } from '../components/ui'
+import { useSettingLines } from '../hooks/useSettingLines'
 
 interface PlaylistScreenProps {
   playlistId: string
   userId: string
-  /** Your groups: destinations for Save a copy. */
+  /** Your groups: somewhere a copy can go. */
   groups: GroupInfo[]
-  onOpenTitle: (tmdbId: number, mediaType: 'movie' | 'tv') => void
-  /** Open the owner's public profile (shown on lists that aren't yours). */
+  onOpenTitle: OpenTitle
+  /** Open the owner's page (shown on lists that aren't yours). */
   onOpenUser: (userId: string) => void
-  /** Open another playlist (the freshly saved copy). */
+  /** Open another list (the freshly saved copy). */
   onOpenPlaylist: (playlistId: string) => void
   onBack: () => void
-  /** The playlist was deleted; pop this view. */
+  /** The list was deleted; pop this view. */
   onDeleted: () => void
   /** Go looking for titles (an empty list of yours offers this). */
-  onFindTitles?: () => void
+  onFindTitles: () => void
 }
 
-// Which control a failure belongs to, so its message prints beside it.
-type ErrorPlace = 'load' | 'name' | 'visibility' | 'copy' | 'remove' | 'delete'
+type Line = 'name' | 'copy' | 'delete'
 
-// One playlist: your own (rename, visibility, manage items, delete) or
-// someone's public one (browse only). Any list you can see can be saved as
-// a copy — that is how lists travel between people and groups. Lives on the
-// App view-stack.
+/**
+ * One list, in the colour of the film on top of it: your own (rename it, show
+ * it, take films off, delete it), a group's (everyone in it adds and removes)
+ * or someone's public one. Any list you can see can be copied, which is how
+ * lists travel between people and groups.
+ */
 export function PlaylistScreen({
   playlistId,
   userId,
@@ -46,456 +49,329 @@ export function PlaylistScreen({
   onFindTitles,
 }: PlaylistScreenProps) {
   const [detail, setDetail] = useState<PlaylistDetail | null | undefined>(undefined)
-  const [manage, setManage] = useState(false)
-  const [renaming, setRenaming] = useState(false)
-  const [nameDraft, setNameDraft] = useState('')
-  const [confirmDelete, setConfirmDelete] = useState(false)
-  const [busy, setBusy] = useState(false)
-  const [error, setError] = useState<{ at: ErrorPlace; message: string } | null>(null)
-  // Save a copy: open picker -> pick personal or a group -> land on the copy.
+  const [failed, setFailed] = useState(false)
+  const [retry, setRetry] = useState(0)
+  const [editing, setEditing] = useState(false)
+  const [removeFailed, setRemoveFailed] = useState(false)
   const [copyOpen, setCopyOpen] = useState(false)
-  // Where a copy in flight is headed: a group id, or null for your own
-  // playlists; undefined while idle. Only the chip that was tapped reads busy.
-  const [copyingTo, setCopyingTo] = useState<string | null | undefined>(undefined)
-  const copying = copyingTo !== undefined
-
-  async function handleCopy(groupId: string | null) {
-    if (copying) return
-    setCopyingTo(groupId)
-    setError(null)
-    try {
-      const newId = await duplicatePlaylist(playlistId, userId, groupId)
-      setCopyOpen(false)
-      onOpenPlaylist(newId)
-    } catch (err) {
-      setError({
-        at: 'copy',
-        message: err instanceof Error ? err.message : 'Could not save a copy',
-      })
-    } finally {
-      setCopyingTo(undefined)
-    }
-  }
+  // Settled as the list loads: taking its first film off must not change the
+  // colour of the page under your thumb.
+  const [cover, setCover] = useState<string | null | undefined>(undefined)
+  const { line, setOpenKey } = useSettingLines<Line>()
+  useGround(cover)
 
   useEffect(() => {
     let cancelled = false
     setDetail(undefined)
-    setManage(false)
-    setRenaming(false)
-    setConfirmDelete(false)
+    setFailed(false)
+    setEditing(false)
+    setCopyOpen(false)
     fetchPlaylist(playlistId)
       .then((d) => {
         if (cancelled) return
         setDetail(d)
-        setNameDraft(d?.name ?? '')
+        setCover(d?.items.find((i) => i.posterPath)?.posterPath)
       })
-      .catch((err) => {
-        if (cancelled) return
-        setDetail(null)
-        setError({
-          at: 'load',
-          message: err instanceof Error ? err.message : 'Could not load this playlist',
-        })
-      })
+      .catch(() => !cancelled && setFailed(true))
     return () => {
       cancelled = true
     }
-  }, [playlistId])
+  }, [playlistId, retry])
 
   const mine = detail != null && detail.ownerId === userId
-  // Group watchlists: seeing one means being in the group (RLS), and every
-  // member curates the titles. Rename/visibility/delete stay with the creator.
+  // A group's list: seeing one means being in the group (RLS), and everyone in
+  // it curates the titles. Its name and its end stay with whoever made it.
   const canCurate = mine || (detail != null && detail.groupId !== null)
-  // Any list you can see can be copied. On your own that is the rare intent,
-  // so the control waits inside Manage instead of leading the page.
-  const showCopy = !mine || manage
 
-  async function handleRename() {
+  async function remove(titleId: string) {
     if (!detail) return
-    const name = nameDraft.trim()
-    if (name.length === 0 || name === detail.name) {
-      setRenaming(false)
-      return
-    }
-    setBusy(true)
-    setError(null)
-    try {
-      await updatePlaylist(detail.id, { name })
-      // Patch what is on screen now, not the copy this handler closed over:
-      // a title removed meanwhile must stay removed.
-      setDetail((d) => (d ? { ...d, name } : d))
-      setRenaming(false)
-    } catch (err) {
-      setError({
-        at: 'name',
-        message: err instanceof Error ? err.message : 'Could not rename the playlist',
-      })
-    } finally {
-      setBusy(false)
-    }
-  }
-
-  async function handleToggleVisibility() {
-    if (!detail) return
-    const isPublic = !detail.isPublic
-    setBusy(true)
-    setError(null)
-    try {
-      await updatePlaylist(detail.id, { isPublic })
-      setDetail((d) => (d ? { ...d, isPublic } : d))
-    } catch (err) {
-      setError({
-        at: 'visibility',
-        message: err instanceof Error ? err.message : 'Could not change visibility',
-      })
-    } finally {
-      setBusy(false)
-    }
-  }
-
-  async function handleRemove(titleId: string) {
-    if (!detail) return
-    setError(null)
+    setRemoveFailed(false)
     try {
       await removeTitleFromPlaylist(detail.id, titleId)
       // Two quick removes each closed over the same `detail`, so the second
       // one put the first title back. Filter the list that is current.
       setDetail((d) => (d ? { ...d, items: d.items.filter((i) => i.titleId !== titleId) } : d))
-    } catch (err) {
-      setError({
-        at: 'remove',
-        message: err instanceof Error ? err.message : 'Could not remove that title',
-      })
+    } catch {
+      setRemoveFailed(true)
     }
   }
 
-  async function handleDelete() {
-    if (!detail) return
+  return (
+    <div className="px-5 pb-12">
+      <header className="pt-safe flex min-h-11 items-center justify-between gap-3">
+        <BackButton onClick={onBack} />
+        {canCurate && (
+          <SettingsButton
+            label="Edit"
+            open={editing}
+            onClick={() => {
+              setEditing(!editing)
+              setOpenKey(null)
+              setCopyOpen(false)
+              setRemoveFailed(false)
+            }}
+          />
+        )}
+      </header>
+
+      {failed ? (
+        <Problem className="bleed-x mt-4" onRetry={() => setRetry((n) => n + 1)}>
+          This list could not load.
+        </Problem>
+      ) : detail === undefined ? (
+        <LoadingCards />
+      ) : detail === null ? (
+        <>
+          <h1 className="t-h1 mt-2">This list is private, or gone.</h1>
+          <p className="t-body mt-2 text-muted">Whoever made it can say which.</p>
+        </>
+      ) : (
+        <div className="mp-rise">
+          <FitTitle maxSize={104} maxHeight={190} className="mt-3">
+            {detail.name}
+          </FitTitle>
+          <p className="t-body mt-5">
+            {detail.description && <span className="block">{detail.description}</span>}
+            {detail.items.length} {detail.items.length === 1 ? 'title' : 'titles'}
+            {detail.groupId
+              ? ` for ${detail.groupName ?? 'the group'}. Everyone in it can add and remove.`
+              : mine
+                ? detail.isPublic
+                  ? ', on your page.'
+                  : ', just for you.'
+                : '.'}
+          </p>
+
+          {!canCurate && (
+            <div className="mt-3">
+              <Action onClick={() => onOpenUser(detail.ownerId)}>By {detail.ownerName}</Action>
+              <Action expanded={copyOpen} icon={<Chevron open={copyOpen} />} onClick={() => setCopyOpen(!copyOpen)}>
+                Save a copy
+              </Action>
+              {copyOpen && <CopyTo playlistId={detail.id} userId={userId} groups={groups} onCopied={onOpenPlaylist} />}
+            </div>
+          )}
+
+          {editing && (
+            // see useSettingLines
+            <div className="mp-rise pt-4" style={{ overflowAnchor: 'none' }}>
+              {mine && (
+                <SettingLine name="Name" value={detail.name} {...line('name')}>
+                  <Rename
+                    detail={detail}
+                    // Patch what is on screen now, not the copy this closed
+                    // over: a title removed meanwhile must stay removed.
+                    onRenamed={(name) => setDetail((d) => (d ? { ...d, name } : d))}
+                  />
+                </SettingLine>
+              )}
+              {mine && !detail.groupId && (
+                <OnYourPage detail={detail} onChanged={(isPublic) => setDetail((d) => (d ? { ...d, isPublic } : d))} />
+              )}
+              <SettingLine name="Save a copy" {...line('copy')}>
+                <CopyTo playlistId={detail.id} userId={userId} groups={groups} onCopied={onOpenPlaylist} />
+              </SettingLine>
+              {mine && (
+                <SettingLine danger name="Delete this list" {...line('delete')}>
+                  <Delete detail={detail} onDeleted={onDeleted} onKeep={() => setOpenKey(null)} />
+                </SettingLine>
+              )}
+            </div>
+          )}
+
+          <div className="mt-6">
+            {removeFailed && <Problem className="bleed-x mb-0.5">That one did not come off. Try again.</Problem>}
+            {detail.items.length > 0 ? (
+              <PosterGrid items={detail.items} onOpenTitle={onOpenTitle} onRemove={editing ? (titleId) => void remove(titleId) : undefined} />
+            ) : (
+              <>
+                <Sticker name="popcorn" className="mb-4 h-32" />
+                <h2 className="t-h2">Nothing on it yet</h2>
+                {canCurate && (
+                  <>
+                    <p className="t-body mb-4 mt-1.5 text-muted">Open any film or show and add it from there.</p>
+                    <CtaButton bleed arrow onClick={onFindTitles}>
+                      Find a film
+                    </CtaButton>
+                  </>
+                )}
+              </>
+            )}
+          </div>
+        </div>
+      )}
+    </div>
+  )
+}
+
+function Rename({ detail, onRenamed }: { detail: PlaylistDetail; onRenamed: (name: string) => void }) {
+  const [draft, setDraft] = useState(detail.name)
+  const [busy, setBusy] = useState(false)
+  const [saved, setSaved] = useState(false)
+  const [failed, setFailed] = useState(false)
+  const next = draft.trim()
+
+  async function save() {
+    if (busy || next.length === 0 || next === detail.name) return
     setBusy(true)
-    setError(null)
+    setFailed(false)
     try {
-      await deletePlaylist(detail.id)
-      onDeleted()
-    } catch (err) {
-      setError({
-        at: 'delete',
-        message: err instanceof Error ? err.message : 'Could not delete the playlist',
-      })
+      await updatePlaylist(detail.id, { name: next })
+      onRenamed(next)
+      setSaved(true)
+      setTimeout(() => setSaved(false), 2000)
+    } catch {
+      setFailed(true)
+    } finally {
       setBusy(false)
     }
   }
 
-  // A failure prints beside the control that caused it. One slot above the
-  // grid left remove and delete failing out of sight further down the page.
-  function alertAt(at: ErrorPlace, spacing: string) {
-    if (error?.at !== at) return null
-    return (
-      <p role="alert" className={`${spacing} text-[13px] leading-snug text-coral`}>
-        {error.message}
-      </p>
-    )
+  return (
+    <form
+      className="bleed-x flex flex-col gap-0.5"
+      onSubmit={(e) => {
+        e.preventDefault()
+        void save()
+      }}
+    >
+      <input
+        type="text"
+        maxLength={80}
+        aria-label="List name"
+        value={draft}
+        onChange={(e) => {
+          setDraft(e.target.value)
+          setSaved(false)
+        }}
+        className={fieldClass}
+        style={{ minHeight: 60, paddingInline: 20 }}
+      />
+      {failed && <Problem>The name did not save. Try again.</Problem>}
+      {/* a way to save shows up with something to save */}
+      {(saved || busy || next !== detail.name) && (
+        <CtaButton type="submit" disabled={saved || busy || next.length === 0}>
+          {busy ? 'Saving…' : saved ? 'Saved' : 'Save the name'}
+        </CtaButton>
+      )}
+    </form>
+  )
+}
+
+/** One switch, so it needs no line to open: the row says the state and flips it. */
+function OnYourPage({ detail, onChanged }: { detail: PlaylistDetail; onChanged: (isPublic: boolean) => void }) {
+  const [busy, setBusy] = useState(false)
+  const [failed, setFailed] = useState(false)
+
+  async function flip(isPublic: boolean) {
+    setBusy(true)
+    setFailed(false)
+    try {
+      await updatePlaylist(detail.id, { isPublic })
+      onChanged(isPublic)
+    } catch {
+      setFailed(true)
+    } finally {
+      setBusy(false)
+    }
   }
 
   return (
-    <div className="px-5 pt-safe">
-      <header className="mp-rise mb-6 flex items-center justify-between">
+    <div>
+      <div className="flex min-h-16 items-center justify-between gap-5 py-2.5">
+        <span className="min-w-0">
+          <span className="t-h3 block">On your page</span>
+          <span className="t-small block text-muted">{detail.isPublic ? 'Anyone who opens your page sees it.' : 'Only you see it.'}</span>
+        </span>
+        <Switch checked={detail.isPublic} disabled={busy} onChange={(next) => void flip(next)} label="Show this list on your page" />
+      </div>
+      {failed && <Problem className="bleed-x">That did not change. Try again.</Problem>}
+    </div>
+  )
+}
+
+/** Where a copy goes: your own lists, or one of your groups. Lands on the copy. */
+function CopyTo({
+  playlistId,
+  userId,
+  groups,
+  onCopied,
+}: {
+  playlistId: string
+  userId: string
+  groups: GroupInfo[]
+  onCopied: (playlistId: string) => void
+}) {
+  // A group id, or null for your own lists; undefined while idle. Only the row
+  // that was tapped reads busy.
+  const [copyingTo, setCopyingTo] = useState<string | null | undefined>(undefined)
+  const [failed, setFailed] = useState(false)
+  const busy = copyingTo !== undefined
+
+  async function copy(groupId: string | null) {
+    if (busy) return
+    setCopyingTo(groupId)
+    setFailed(false)
+    try {
+      onCopied(await duplicatePlaylist(playlistId, userId, groupId))
+    } catch {
+      setFailed(true)
+    } finally {
+      setCopyingTo(undefined)
+    }
+  }
+
+  return (
+    <div className="mp-rise bleed-x flex flex-col gap-0.5">
+      {failed && <Problem>The copy could not be made. Try again.</Problem>}
+      <button type="button" disabled={busy} onClick={() => void copy(null)} className="mp-row flex min-h-16 w-full items-center bg-surface px-5 text-left">
+        <span className="t-row">{copyingTo === null ? 'Copying…' : 'To your own lists'}</span>
+      </button>
+      {groups.map((g) => (
         <button
+          key={g.id}
           type="button"
-          onClick={onBack}
-          className="grid h-11 w-11 place-items-center rounded-full border border-line/60 text-text transition-colors hover:text-teal"
-          aria-label="Back"
+          disabled={busy}
+          onClick={() => void copy(g.id)}
+          className="mp-row flex min-h-16 w-full items-center gap-4 bg-surface pr-5 text-left"
         >
-          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden>
-            <path d="m15 5-7 7 7 7" />
-          </svg>
+          <GroupMark groupId={g.id} name={g.name} size={64} />
+          <span className="t-row min-w-0 flex-1 break-words">{copyingTo === g.id ? 'Copying…' : `To ${g.name}`}</span>
         </button>
-        {canCurate && (
-          <button
-            type="button"
-            onClick={() => {
-              setManage((m) => !m)
-              setConfirmDelete(false)
-              // On your own list the copy picker lives inside Manage.
-              if (mine) setCopyOpen(false)
-              setError(null)
-            }}
-            className={`min-h-11 rounded-full border px-4 font-mono text-[10px] font-bold uppercase tracking-[0.14em] transition-colors ${
-              manage
-                ? 'border-teal/40 bg-teal/10 text-teal'
-                : 'border-line text-muted hover:border-teal/50 hover:text-text'
-            }`}
-          >
-            {manage ? 'Done' : 'Manage'}
-          </button>
-        )}
-      </header>
+      ))}
+    </div>
+  )
+}
 
-      {detail === undefined && (
-        <p className="mp-rise py-10 text-center text-[13px] text-muted">Loading…</p>
-      )}
-      {detail === null && (
-        <p className="mp-rise py-10 text-center text-[13px] text-coral">
-          {error?.message ?? 'This playlist is private or gone.'}
-        </p>
-      )}
+function Delete({ detail, onDeleted, onKeep }: { detail: PlaylistDetail; onDeleted: () => void; onKeep: () => void }) {
+  const [busy, setBusy] = useState(false)
+  const [failed, setFailed] = useState(false)
 
-      {detail && (
-        <>
-          <section className="mp-rise">
-            {renaming ? (
-              <div className="flex items-center gap-1.5">
-                <input
-                  type="text"
-                  autoFocus
-                  maxLength={80}
-                  value={nameDraft}
-                  onChange={(e) => setNameDraft(e.target.value)}
-                  onKeyDown={(e) => e.key === 'Enter' && void handleRename()}
-                  aria-label="Playlist name"
-                  className={`min-h-11 flex-1 ${fieldClassSm}`}
-                />
-                <button
-                  type="button"
-                  disabled={busy || nameDraft.trim().length === 0}
-                  onClick={() => void handleRename()}
-                  className="min-h-11 shrink-0 rounded-full border border-teal/40 bg-teal/10 px-3.5 text-[12px] font-semibold text-teal disabled:opacity-50"
-                >
-                  {busy ? 'Saving…' : 'Save'}
-                </button>
-                <button
-                  type="button"
-                  disabled={busy}
-                  onClick={() => {
-                    // Leave without saving: the field goes back to the saved name.
-                    setNameDraft(detail.name)
-                    setRenaming(false)
-                    setError(null)
-                  }}
-                  className="min-h-11 shrink-0 rounded-full border border-line px-3.5 text-[12px] font-semibold text-muted transition-colors hover:text-text disabled:opacity-50"
-                >
-                  Cancel
-                </button>
-              </div>
-            ) : (
-              <div className="flex items-center gap-2">
-                <h1 className="min-w-0 truncate font-display text-[26px] font-semibold leading-tight">
-                  {detail.name}
-                </h1>
-                {mine && (
-                  <button
-                    type="button"
-                    onClick={() => setRenaming(true)}
-                    aria-label="Rename this playlist"
-                    className="grid h-7 w-7 shrink-0 place-items-center rounded-full border border-line/60 text-muted transition-colors hover:border-teal/50 hover:text-teal"
-                  >
-                    <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden>
-                      <path d="M17 3a2.8 2.8 0 1 1 4 4L7.5 20.5 2 22l1.5-5.5Z" />
-                    </svg>
-                  </button>
-                )}
-              </div>
-            )}
-            {alertAt('name', 'mt-1.5')}
+  async function remove() {
+    setBusy(true)
+    setFailed(false)
+    try {
+      await deletePlaylist(detail.id)
+      onDeleted()
+    } catch {
+      setFailed(true)
+      setBusy(false)
+    }
+  }
 
-            <div className="mt-2 flex items-center gap-2.5">
-              <p className="tabular font-mono text-[10px] uppercase tracking-[0.18em] text-muted">
-                {detail.items.length} title{detail.items.length === 1 ? '' : 's'}
-              </p>
-              {detail.groupId ? (
-                <span className="flex items-center gap-1.5 font-mono text-[10px] uppercase tracking-[0.14em] text-muted">
-                  <GroupMark groupId={detail.groupId} name={detail.groupName ?? 'G'} size={16} />
-                  {detail.groupName ?? 'Group'} watchlist
-                </span>
-              ) : mine ? null : (
-                <button
-                  type="button"
-                  onClick={() => onOpenUser(detail.ownerId)}
-                  className="font-mono text-[10px] uppercase tracking-[0.14em] text-muted transition-colors hover:text-teal"
-                >
-                  by {detail.ownerName}
-                </button>
-              )}
-            </div>
-            {detail.groupId ? (
-              <p className="mt-1.5 text-[12px] leading-snug text-muted">
-                Everyone in the group can add and remove titles. It never leaves the group.
-              </p>
-            ) : (
-              mine && (
-                // One labelled row in place of a 9px chip and the caption that
-                // had to point at it: the label says the state, the switch
-                // shows it, the whole row flips it.
-                <button
-                  type="button"
-                  role="switch"
-                  aria-checked={detail.isPublic}
-                  aria-label="Public on my profile"
-                  disabled={busy}
-                  onClick={() => void handleToggleVisibility()}
-                  className="mt-2 flex min-h-11 w-full items-center justify-between gap-3 text-left disabled:opacity-50"
-                >
-                  <span className="min-w-0">
-                    <span className="block text-[14px] font-medium leading-tight">
-                      {detail.isPublic ? 'Public on my profile' : 'Private'}
-                    </span>
-                    <span className="mt-0.5 block text-[12px] leading-snug text-muted">
-                      {detail.isPublic
-                        ? 'Anyone who opens your profile can see it.'
-                        : 'Only you can see it.'}
-                    </span>
-                  </span>
-                  {/* the same switch Profile's sharing setting draws */}
-                  <span
-                    aria-hidden
-                    className={`relative h-8 w-14 shrink-0 rounded-full border transition-colors ${
-                      detail.isPublic ? 'border-teal/60 bg-teal/80' : 'border-line bg-surface-2'
-                    }`}
-                  >
-                    <span
-                      className={`absolute top-1/2 h-6 w-6 -translate-y-1/2 rounded-full bg-text shadow transition-[left] ${
-                        detail.isPublic ? 'left-[calc(100%-1.75rem)]' : 'left-1'
-                      }`}
-                    />
-                  </span>
-                </button>
-              )
-            )}
-            {alertAt('visibility', 'mt-1.5')}
-
-            {/* any list you can see travels: copy it to yourself or a group */}
-            {showCopy && !copyOpen && (
-              <button
-                type="button"
-                onClick={() => setCopyOpen(true)}
-                className="mt-3 flex items-center gap-2 rounded-full border border-line px-4 py-2 text-[12px] font-semibold text-muted transition-colors hover:border-teal/50 hover:text-text"
-              >
-                <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden>
-                  <rect x="9" y="9" width="12" height="12" rx="2.5" />
-                  <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1" />
-                </svg>
-                Save a copy
-              </button>
-            )}
-            {showCopy && copyOpen && (
-              <div className="mt-3 rounded-2xl border border-line/60 bg-surface-2/50 p-3">
-                <p className="mb-2 font-mono text-[9px] uppercase tracking-[0.16em] text-muted">
-                  Copy this list to
-                </p>
-                <div className="flex flex-wrap items-center gap-1.5">
-                  <button
-                    type="button"
-                    disabled={copying}
-                    onClick={() => void handleCopy(null)}
-                    className="min-h-11 rounded-full border border-line px-4 text-[12px] font-semibold text-muted transition-colors hover:border-teal/50 hover:text-text disabled:opacity-50"
-                  >
-                    {copyingTo === null ? 'Copying…' : 'My playlists'}
-                  </button>
-                  {groups.map((g) => (
-                    <button
-                      key={g.id}
-                      type="button"
-                      disabled={copying}
-                      onClick={() => void handleCopy(g.id)}
-                      className="flex min-h-11 items-center gap-1.5 rounded-full border border-line pl-3 pr-4 text-[12px] font-semibold text-muted transition-colors hover:border-teal/50 hover:text-text disabled:opacity-50"
-                    >
-                      <GroupMark groupId={g.id} name={g.name} size={18} />
-                      {copyingTo === g.id ? 'Copying…' : g.name}
-                    </button>
-                  ))}
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setCopyOpen(false)
-                      setError(null)
-                    }}
-                    aria-label="Close"
-                    className="ml-auto grid h-11 w-11 place-items-center rounded-full font-mono text-[10px] uppercase text-muted hover:text-text"
-                  >
-                    ✕
-                  </button>
-                </div>
-              </div>
-            )}
-            {alertAt('copy', 'mt-2')}
-          </section>
-
-          <section className="mp-rise mt-6" style={{ animationDelay: '80ms' }}>
-            {detail.items.length === 0 ? (
-              <div className="px-1">
-                <p className="text-[13px] leading-snug text-muted">
-                  {canCurate
-                    ? 'Nothing in here yet. Open any title and add it to this playlist.'
-                    : 'Nothing in here yet.'}
-                </p>
-                {canCurate && onFindTitles && (
-                  <button
-                    type="button"
-                    onClick={onFindTitles}
-                    className="mt-3 min-h-11 rounded-full border border-line px-4 text-[13px] font-semibold text-muted transition-colors hover:border-teal/50 hover:text-text"
-                  >
-                    Find something to add
-                  </button>
-                )}
-              </div>
-            ) : (
-              <PosterGrid
-                items={detail.items}
-                onOpenTitle={onOpenTitle}
-                onRemove={canCurate && manage ? (titleId) => void handleRemove(titleId) : undefined}
-              />
-            )}
-          </section>
-
-          {/* the manage area: a remove or delete that failed says so here,
-              beside the controls, even if Manage was closed meanwhile */}
-          {((mine && manage) || error?.at === 'remove' || error?.at === 'delete') && (
-            <section className="mp-rise mt-8">
-              {alertAt('remove', 'mb-3')}
-              {mine && manage && !confirmDelete && (
-                <button
-                  type="button"
-                  disabled={busy}
-                  onClick={() => setConfirmDelete(true)}
-                  className="flex w-full items-center justify-center rounded-full border border-line py-2.5 text-[12px] font-semibold text-muted transition-colors hover:border-coral/50 hover:text-coral disabled:opacity-50"
-                >
-                  Delete this playlist
-                </button>
-              )}
-              {mine && manage && confirmDelete && (
-                <div className="rounded-2xl border border-coral/30 bg-coral/5 p-4">
-                  <p className="text-[13px] font-semibold leading-snug">
-                    Delete {detail.name}?
-                  </p>
-                  <p className="mt-1 text-[13px] leading-snug text-muted">
-                    The titles stay in the app; only this list goes away.
-                  </p>
-                  <div className="mt-3 flex items-center gap-2">
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setConfirmDelete(false)
-                        setError(null)
-                      }}
-                      className="flex-1 rounded-full border border-line py-2.5 text-[12px] font-semibold text-muted transition-colors hover:text-text"
-                    >
-                      Keep it
-                    </button>
-                    <button
-                      type="button"
-                      disabled={busy}
-                      onClick={() => void handleDelete()}
-                      className="flex-1 rounded-full bg-coral/90 py-2.5 text-[12px] font-bold text-bg transition-transform active:scale-[0.98] disabled:opacity-60"
-                    >
-                      {busy ? 'Deleting…' : 'Delete'}
-                    </button>
-                  </div>
-                </div>
-              )}
-              {alertAt('delete', 'mt-3')}
-            </section>
-          )}
-        </>
-      )}
+  return (
+    <div>
+      <Ask
+        question={`Delete “${detail.name}”?`}
+        note={detail.groupId ? 'It goes for everyone in the group. What you scored stays.' : 'Only the list goes. What you scored and saved stays.'}
+        yes="Delete the list"
+        no="Keep it"
+        busy={busy}
+        busyLabel="Deleting…"
+        onYes={() => void remove()}
+        onNo={onKeep}
+      />
+      {failed && <Problem className="bleed-x mt-0.5">The list could not be deleted. Try again.</Problem>}
     </div>
   )
 }

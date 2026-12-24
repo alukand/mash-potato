@@ -1,12 +1,6 @@
-// Avatar colours for live members (assigned by join order). The fixture
-// screens keep their own per-id colours in fixtures.ts.
-export const AVATAR_PALETTE = ['#e7b24e', '#51c5be', '#e07a5f', '#9c93ab'] as const
-
-/** Colour for a member id, stable by join order within the members list. */
-export function colorForMember(members: { userId: string }[], userId: string): string {
-  const i = members.findIndex((m) => m.userId === userId)
-  return AVATAR_PALETTE[(i >= 0 ? i : members.length) % AVATAR_PALETTE.length]
-}
+// Bright on purpose: with the page in one film's colour, people and groups are
+// the only other colours on it.
+export const AVATAR_PALETTE = ['#f8cd3c', '#fc89b1', '#8fe28a', '#c3b3f8', '#7fcdf8', '#ffa261'] as const
 
 /** Stable colour hash of any id. */
 function hashColor(id: string): string {
@@ -20,13 +14,27 @@ export function colorForGroup(groupId: string): string {
   return hashColor(groupId)
 }
 
-/**
- * Colour for a user OUTSIDE any group context (friends lists), where no
- * join-order members list exists — stable hash of the id. Inside a group,
- * prefer colorForMember. Keeps the people/groups palette split greppable.
- */
+/** Colour for a person, stable across screens (hash of the id). */
 export function colorForUser(userId: string): string {
   return hashColor(userId)
+}
+
+/**
+ * A person's colour inside a group: their own, unless someone who joined before
+ * them already has it here; then the next one free. So one face looks the same
+ * in a chat, on its own page and in a group, and two people in a group are
+ * never mistaken for each other until there are more of them than colours.
+ */
+export function colorForMember(members: { userId: string }[], userId: string): string {
+  const taken = new Set<string>()
+  for (const m of members) {
+    if (taken.size === AVATAR_PALETTE.length) taken.clear()
+    const own = AVATAR_PALETTE.indexOf(colorForUser(m.userId) as (typeof AVATAR_PALETTE)[number])
+    const color = AVATAR_PALETTE.map((_, k) => AVATAR_PALETTE[(own + k) % AVATAR_PALETTE.length]).find((c) => !taken.has(c))!
+    if (m.userId === userId) return color
+    taken.add(color)
+  }
+  return colorForUser(userId)
 }
 
 /**

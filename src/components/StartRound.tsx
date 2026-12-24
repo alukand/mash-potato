@@ -1,33 +1,36 @@
 import { useEffect, useState } from 'react'
-import type { FormEvent } from 'react'
-import { fetchTitleDetail, posterUrl } from '../lib/api'
+import { fetchBrowse, fetchGroupPlaylists, fetchGroupSeen, fetchPlaylist, fetchTitleDetail } from '../lib/api'
 import type { GroupInfo, NewTitle } from '../lib/api'
+import { useBackdrop } from '../hooks/useBackdrop'
 import { useTmdbSearch } from '../hooks/useTmdbSearch'
 import type { TaggedResult } from '../hooks/useTmdbSearch'
-import { CtaButton, WhereToWatchLine, fieldClass } from './ui'
+import { Film, Still } from './Film'
+import { FitTitle } from './FitTitle'
 import { GroupInviteSheet } from './GroupInviteSheet'
+import { PosterShelf } from './PosterShelf'
+import { SearchBand } from './SearchBand'
+import { TitleRow } from './TitleRow'
+import { Chip, CtaButton, Problem, SectionTitle, WhereToWatchLine, fieldClass } from './ui'
 
 interface StartRoundProps {
+  /** Whose round it will be. */
   group: GroupInfo
-  groups: GroupInfo[]
   userId: string
-  /** A round started in THIS group; refresh the panel. */
-  onStarted: () => void
-  /** A round started in a DIFFERENT group; the caller switches to it. */
-  onStartedInGroup: (groupId: string) => void
+  /** A round started (or the picked group was already mid-round): open it. */
+  onOpenNight: (groupId: string, sessionId: string) => void
 }
 
 type TypeFilter = 'both' | 'movie' | 'tv'
 
-// Pick a film or show and invite a group to score it blind. One search box
-// covers both sides of TMDB; the chips narrow it when you already know.
-export function StartRound({
-  group,
-  groups,
-  userId,
-  onStarted,
-  onStartedInGroup,
-}: StartRoundProps) {
+const kindOf = (t: { mediaType: 'movie' | 'tv'; year: number | null }) =>
+  [t.year, t.mediaType === 'movie' ? 'film' : 'show'].filter(Boolean).join(', ')
+
+/**
+ * Pick what the group scores next. What it has already lined up comes first,
+ * because that is usually the answer; the search covers films and shows at
+ * once, and the chips narrow it when you already know.
+ */
+export function StartRound({ group, userId, onOpenNight }: StartRoundProps) {
   const [titleName, setTitleName] = useState('')
   const [titleYear, setTitleYear] = useState('')
   const [typeFilter, setTypeFilter] = useState<TypeFilter>('both')
@@ -35,7 +38,6 @@ export function StartRound({
   const [manualType, setManualType] = useState<'movie' | 'tv'>('movie')
   const [picked, setPicked] = useState<TaggedResult | null>(null)
   const [busy, setBusy] = useState(false)
-  const [error, setError] = useState<string | null>(null)
   const [invitePayload, setInvitePayload] = useState<{
     title: NewTitle
     genreIds: number[]
@@ -49,6 +51,38 @@ export function StartRound({
   // nothing about the title, so it offers the retry instead.
   const noMatch =
     !picked && query.length >= 2 && !searching && !failed && results.length === 0
+
+  // Before anything is typed: the group's own list, or what is trending while
+  // it has none. A nicety, so a failed read leaves just the search.
+  const [ideas, setIdeas] = useState<{ ours: boolean; items: TaggedResult[] } | null>(null)
+  useEffect(() => {
+    let cancelled = false
+    async function lineUp(): Promise<{ ours: boolean; items: TaggedResult[] }> {
+      const [lists, seen] = await Promise.all([
+        fetchGroupPlaylists(group.id),
+        fetchGroupSeen(group.id).catch(() => new Set<string>()),
+      ])
+      const loaded = await Promise.all(lists.slice(0, 3).map((l) => fetchPlaylist(l.id)))
+      const items: TaggedResult[] = []
+      for (const t of loaded.flatMap((l) => l?.items ?? [])) {
+        const key = `${t.mediaType}:${t.tmdbId}`
+        if (t.tmdbId === null || seen.has(key)) continue
+        seen.add(key)
+        items.push({ tmdbId: t.tmdbId, mediaType: t.mediaType, name: t.name, year: t.year, posterPath: t.posterPath })
+      }
+      if (items.length > 0) return { ours: true, items }
+      const trending = await fetchBrowse('trending', 'movie')
+      return { ours: false, items: trending.map((t) => ({ ...t, mediaType: 'movie' as const })) }
+    }
+    lineUp()
+      .then((found) => !cancelled && setIdeas(found))
+      .catch(() => {})
+    return () => {
+      cancelled = true
+    }
+  }, [group.id])
+
+  const backdrop = useBackdrop(picked?.tmdbId ?? null, picked?.mediaType ?? 'movie')
 
   // Fetch the picked title's genres so the invite sheet can resolve add-ons.
   useEffect(() => {
@@ -65,15 +99,12 @@ export function StartRound({
     }
   }, [picked])
 
-  // Return, or the gold button: only ever a picked title. The search box has
-  // focus, so Return with results on screen (or a search still running) used
-  // to start a round on the bare text: no poster, no title page, no genre
-  // rubric.
-  async function handleCreate(e: FormEvent) {
-    e.preventDefault()
+  // Only ever a picked title, and only from its own band. Return in the search
+  // box used to start a round on the bare text: no poster, no title page, no
+  // genre rubric.
+  async function handleCreate() {
     if (busy || !picked) return
     setBusy(true)
-    setError(null)
     try {
       // Genre add-ons (Humor for a comedy, Fear Factor for a horror, …) come
       // from the title's TMDB genres; manual entries have none. Usually
@@ -106,7 +137,6 @@ export function StartRound({
   // title page and no genre rubric, so it is never what Return does.
   function handleUseTyped() {
     if (busy || !noMatch) return
-    setError(null)
     setInvitePayload({
       title: {
         name: query,
@@ -121,60 +151,33 @@ export function StartRound({
 
   return (
     <section className="mp-rise">
-      <p className="mb-3 px-1 text-[11px] font-semibold uppercase tracking-[0.2em] text-muted">
-        New round
-      </p>
-      <form onSubmit={handleCreate} className="mp-card rounded-[26px] p-6">
-        {picked ? (
-          <div className="flex items-center gap-3 rounded-2xl border border-teal/30 bg-teal/5 p-3">
-            {picked.posterPath ? (
-              <img
-                src={posterUrl(picked.posterPath, 'w92')}
-                alt=""
-                className="h-[60px] w-10 shrink-0 rounded-lg object-cover"
-              />
-            ) : (
-              <span
-                aria-hidden
-                className="grid h-[60px] w-10 shrink-0 place-items-center rounded-lg font-display text-lg font-semibold text-bg"
-                style={{ backgroundImage: 'linear-gradient(160deg, #51C5BE, #3E7CB8)' }}
-              >
-                {picked.name.charAt(0)}
-              </span>
-            )}
-            <div className="min-w-0 flex-1">
-              <p className="truncate text-[14px] font-semibold">{picked.name}</p>
-              <p className="font-mono text-[11px] text-muted">
-                {picked.mediaType === 'movie' ? 'Film' : 'TV'}
-                {picked.year ? ` ${picked.year}` : ''}
-              </p>
+      {picked ? (
+        <Film posterPath={picked.posterPath} lights="down" className="bleed-x">
+          <div className="relative">
+            <Still backdropPath={backdrop} posterPath={picked.posterPath} className="!absolute inset-0" />
+            <div className="relative flex min-h-[300px] flex-col justify-end px-5 pb-4">
+              <FitTitle as="h2" className="mb-4">
+                {picked.name}
+              </FitTitle>
+              <p className="t-body">{kindOf(picked)}</p>
               {/* The last screen before a round starts is the last useful
                   moment to learn nobody can actually play this tonight. */}
-              <WhereToWatchLine
-                tmdbId={picked.tmdbId}
-                mediaType={picked.mediaType}
-                className="mt-1.5"
-              />
+              <WhereToWatchLine tmdbId={picked.tmdbId} mediaType={picked.mediaType} className="mt-2" />
             </div>
-            <button
-              type="button"
-              onClick={() => setPicked(null)}
-              className="shrink-0 rounded-full border border-line px-3 py-1.5 font-mono text-[10px] uppercase tracking-wide text-muted transition-colors hover:text-text"
-            >
-              Change
-            </button>
           </div>
-        ) : (
-          <>
-            <input
-              type="text"
-              maxLength={200}
-              placeholder="Search films and shows…"
-              value={titleName}
-              onChange={(e) => setTitleName(e.target.value)}
-              className={fieldClass}
-            />
-            <div className="mt-2 flex items-center gap-1.5">
+          <CtaButton arrow disabled={busy} onClick={() => void handleCreate()}>
+            {busy ? 'One moment…' : `Score it with ${group.name}`}
+          </CtaButton>
+          <CtaButton tone="quiet" onClick={() => setPicked(null)} className="mt-0.5">
+            Pick something else
+          </CtaButton>
+        </Film>
+      ) : (
+        <>
+          <SectionTitle>What are we scoring?</SectionTitle>
+          <SearchBand value={titleName} onChange={setTitleName} label="Search films and shows" placeholder="Film or show" />
+          {query.length >= 2 && (
+            <div className="mt-3 flex gap-2">
               {(
                 [
                   ['both', 'All'],
@@ -182,167 +185,107 @@ export function StartRound({
                   ['tv', 'Shows'],
                 ] as const
               ).map(([value, label]) => (
-                <button
-                  key={value}
-                  type="button"
-                  onClick={() => setTypeFilter(value)}
-                  className={`rounded-full border px-3 py-1 text-[11px] font-semibold transition-colors ${
-                    typeFilter === value
-                      ? 'border-teal/40 bg-teal/10 text-teal'
-                      : 'border-line text-muted hover:text-text'
-                  }`}
-                >
+                <Chip key={value} on={typeFilter === value} onClick={() => setTypeFilter(value)}>
                   {label}
-                </button>
+                </Chip>
               ))}
             </div>
-            {searching && (
-              <p className="mt-2 px-1 font-mono text-[10px] text-muted">searching…</p>
-            )}
-            {results.length > 0 && (
-              <ul className="mt-2 overflow-hidden rounded-2xl border border-line bg-surface-2">
-                {results.map((r, i) => (
-                  <li key={`${r.mediaType}:${r.tmdbId}`}>
-                    <button
-                      type="button"
-                      onClick={() => setPicked(r)}
-                      className={`group flex w-full items-center gap-3 px-3 py-2.5 text-left transition-colors active:bg-surface-2 ${
-                        i > 0 ? 'border-t border-line/50' : ''
-                      }`}
-                    >
-                      {r.posterPath ? (
-                        <img
-                          src={posterUrl(r.posterPath, 'w92')}
-                          alt=""
-                          className="h-12 w-8 shrink-0 rounded-md object-cover"
-                        />
-                      ) : (
-                        <span
-                          aria-hidden
-                          className="grid h-12 w-8 shrink-0 place-items-center rounded-md bg-line font-display text-sm font-semibold text-bg"
-                        >
-                          {r.name.charAt(0)}
-                        </span>
-                      )}
-                      <span className="min-w-0 flex-1 truncate text-[13px] font-medium transition-colors group-hover:text-teal">
-                        {r.name}
-                      </span>
-                      <span className="shrink-0 font-mono text-[10px] uppercase tracking-wide text-muted">
-                        {r.mediaType === 'movie' ? 'Film' : 'TV'}
-                      </span>
-                      <span className="tabular shrink-0 font-mono text-[11px] text-muted">
-                        {r.year ?? ''}
-                      </span>
-                    </button>
-                  </li>
-                ))}
-              </ul>
-            )}
-            {failed && (
-              <div role="alert" className="mt-3 px-1 text-[13px] leading-snug text-coral">
-                Search is not responding.
-                <button type="button" onClick={retry} className="min-h-11 px-3 underline">
-                  Try again
-                </button>
-              </div>
-            )}
-            {noMatch && (
-              <div className="mt-3 flex flex-col gap-3">
-                <p role="status" className="px-1 text-[12px] text-muted">
-                  No matches.
-                </p>
+          )}
+          {searching && results.length === 0 && (
+            <p role="status" className="t-body mt-4 text-muted">
+              Looking…
+            </p>
+          )}
+          {results.length > 0 && (
+            <ul className="bleed-x mt-3 flex flex-col gap-0.5">
+              {results.map((r) => (
+                <li key={`${r.mediaType}:${r.tmdbId}`}>
+                  <TitleRow posterPath={r.posterPath} name={r.name} note={kindOf(r)} onClick={() => setPicked(r)} />
+                </li>
+              ))}
+            </ul>
+          )}
+          {failed && (
+            <Problem className="bleed-x mt-3" onRetry={retry}>
+              Search is not responding.
+            </Problem>
+          )}
+          {noMatch && (
+            <div className="pt-5">
+              <p role="status" className="t-h3">
+                Nothing by that name.
+              </p>
+              <p className="t-body mt-1.5 text-muted">
+                You can score it as you typed it. It just gets no poster and no genre categories.
+              </p>
+              <div className="mt-4 flex flex-wrap items-center gap-2">
+                {typeFilter === 'both' &&
+                  (
+                    [
+                      ['movie', 'A film'],
+                      ['tv', 'A show'],
+                    ] as const
+                  ).map(([value, label]) => (
+                    <Chip key={value} on={manualType === value} onClick={() => setManualType(value)}>
+                      {label}
+                    </Chip>
+                  ))}
                 <input
                   type="number"
                   min={1870}
                   max={2200}
-                  placeholder="Year (only if using it as typed)"
+                  aria-label="Year"
+                  placeholder="Year"
                   value={titleYear}
                   onChange={(e) => setTitleYear(e.target.value)}
                   className={fieldClass}
+                  style={{ width: 112, minHeight: 44, paddingBlock: 8 }}
                 />
-                {typeFilter === 'both' && (
-                  <div className="flex items-center gap-1.5 px-1">
-                    <span className="font-mono text-[10px] uppercase tracking-[0.14em] text-muted">
-                      As typed, it's a
-                    </span>
-                    {(
-                      [
-                        ['movie', 'Film'],
-                        ['tv', 'Show'],
-                      ] as const
-                    ).map(([value, label]) => (
-                      <button
-                        key={value}
-                        type="button"
-                        onClick={() => setManualType(value)}
-                        className={`rounded-full border px-2.5 py-0.5 text-[11px] font-semibold transition-colors ${
-                          manualType === value
-                            ? 'border-teal/40 bg-teal/10 text-teal'
-                            : 'border-line text-muted hover:text-text'
-                        }`}
-                      >
-                        {label}
-                      </button>
-                    ))}
-                  </div>
-                )}
-                <button
-                  type="button"
-                  onClick={handleUseTyped}
-                  disabled={busy}
-                  className="flex min-h-11 w-full items-center justify-center gap-1 rounded-full border border-line px-4 text-[13px] font-semibold text-muted transition-colors hover:text-text disabled:opacity-60"
-                >
-                  <span className="min-w-0 truncate">Use "{query}"</span>
-                  <span className="shrink-0">as typed</span>
-                </button>
               </div>
-            )}
-          </>
-        )}
-
-        {error && (
-          <p role="alert" className="mt-3 text-[13px] leading-snug text-coral">
-            {error}
+              <CtaButton bleed arrow onClick={handleUseTyped} disabled={busy} className="mt-4">
+                <span className="min-w-0 break-words">Use “{query}”</span>
+              </CtaButton>
+            </div>
+          )}
+          {query.length < 2 && ideas && ideas.items.length > 0 && (
+            <div className="pt-7">
+              <PosterShelf
+                heading={ideas.ours ? 'You lined these up' : 'Everyone is watching'}
+                items={ideas.items}
+                onPick={(t) => setPicked(ideas.items.find((i) => i.tmdbId === t.tmdbId && i.name === t.name) ?? null)}
+              />
+            </div>
+          )}
+          <p className="t-small mt-4 text-muted">
+            Search by{' '}
+            <a href="https://www.themoviedb.org" target="_blank" rel="noreferrer" className="text-text underline underline-offset-4">
+              TMDB
+            </a>
           </p>
-        )}
-        <CtaButton
-          type="submit"
-          disabled={busy || !picked}
-          className="mt-4 w-full py-3.5 text-[14px]"
-        >
-          {busy ? 'One sec…' : 'Invite a group to score it blind'}
-        </CtaButton>
-      </form>
+        </>
+      )}
       {invitePayload && (
         <GroupInviteSheet
-          groups={groups}
+          // the page it opened from is the answer to "which group?"
+          groups={[group]}
           userId={userId}
           title={invitePayload.title}
           genreIds={invitePayload.genreIds}
-          onStarted={(groupId) => {
+          onStarted={(groupId, sessionId) => {
             setInvitePayload(null)
             setTitleName('')
             setTitleYear('')
             setPicked(null)
-            if (groupId === group.id) onStarted()
-            else onStartedInGroup(groupId)
+            onOpenNight(groupId, sessionId)
           }}
-          onOpenRound={(groupId) => {
+          onOpenRound={(groupId, sessionId) => {
             // The picked title stays in the form: nothing was started.
             setInvitePayload(null)
-            if (groupId === group.id) onStarted()
-            else onStartedInGroup(groupId)
+            onOpenNight(groupId, sessionId)
           }}
           onClose={() => setInvitePayload(null)}
         />
       )}
-      <p className="mt-3 px-2 text-[13px] leading-snug text-muted">
-        Search powered by{' '}
-        <a href="https://www.themoviedb.org" target="_blank" rel="noreferrer" className="text-teal">
-          TMDB
-        </a>
-        .
-      </p>
     </section>
   )
 }

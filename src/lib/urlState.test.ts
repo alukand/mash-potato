@@ -11,7 +11,7 @@ const VIEWS: StackView[] = [
   { kind: 'user', userId: '442dc827-84b2-4afd-9804-931419042f78' },
   { kind: 'playlist', playlistId: 'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee' },
   { kind: 'groupHistory', groupId: 'fca59af2-507b-4abf-9ef9-738f6c275dde' },
-  { kind: 'messages' },
+  { kind: 'night', groupId: 'fca59af2-507b-4abf-9ef9-738f6c275dde', sessionId: 'b1' },
   { kind: 'thread', conversationId: 'eb3762e3-9653-4238-ba7d-fdd26737f2f6' },
   { kind: 'createGroup' },
   { kind: 'moderation' },
@@ -54,15 +54,15 @@ describe('seasons and episodes', () => {
 })
 
 describe('tokens', () => {
-  it('has its own address under Home', () => {
+  it('has its own address under You, where its door is', () => {
     expect(stateToPath('home', [{ kind: 'rewards' }])).toBe('/rewards')
-    expect(pathToState('/rewards')).toEqual({ tab: 'home', stack: [{ kind: 'rewards' }] })
+    expect(pathToState('/rewards')).toEqual({ tab: 'profile', stack: [{ kind: 'rewards' }] })
     expect(pathToState('/rewards/extra')).toEqual({ tab: 'home', stack: [] })
   })
 })
 
 describe('tabs', () => {
-  const tabs: TabId[] = ['home', 'discover', 'rate', 'profile']
+  const tabs: TabId[] = ['home', 'discover', 'rate', 'messages', 'profile']
 
   it('round-trip every tab with an empty stack', () => {
     for (const tab of tabs) {
@@ -96,20 +96,28 @@ describe('stack views', () => {
 
   it('the TOP of the stack names the location', () => {
     const stack: StackView[] = [
-      { kind: 'messages' },
+      { kind: 'groupHistory', groupId: 'g1' },
       { kind: 'thread', conversationId: 'abc' },
     ]
     expect(stateToPath('home', stack)).toBe('/messages/abc')
   })
 
-  it('a thread keeps the inbox beneath it, so Back reaches the message centre', () => {
-    const { stack } = pathToState('/messages/abc')
-    expect(stack).toEqual([{ kind: 'messages' }, { kind: 'thread', conversationId: 'abc' }])
+  it('a thread sits on the Messages tab, so Back reaches the inbox', () => {
+    expect(pathToState('/messages/abc')).toEqual({
+      tab: 'messages',
+      stack: [{ kind: 'thread', conversationId: 'abc' }],
+    })
   })
 
-  it("a group's history sits under the Rate tab, not Home", () => {
-    // Closing it should land on the group hub, which is where its own night
-    // rows already send you.
+  it('a night has its own address under its group', () => {
+    expect(stateToPath('home', [{ kind: 'night', groupId: 'g1', sessionId: 's1' }])).toBe('/group/g1/night/s1')
+    expect(pathToState('/group/g1/night/s1')).toEqual({
+      tab: 'rate',
+      stack: [{ kind: 'night', groupId: 'g1', sessionId: 's1' }],
+    })
+  })
+
+  it("a group's history sits under the Groups tab, not Home", () => {
     expect(pathToState('/group/g1/history').tab).toBe('rate')
     expect(pathToState('/film/27205').tab).toBe('home')
   })
@@ -152,6 +160,8 @@ describe('bad input falls back to Home rather than a dead end', () => {
     '/u', // missing id
     '/group/g1', // missing /history
     '/group/g1/members', // wrong leaf
+    '/group/g1/night', // missing round
+    '/group/g1/night/s1/extra',
     '/new-group/extra',
   ]
 

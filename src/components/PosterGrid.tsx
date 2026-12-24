@@ -1,8 +1,10 @@
-import { posterUrl } from '../lib/api'
+import { formatScore } from '../lib/scoring'
 import type { TitlePart } from '../lib/titleParts'
 import type { OpenTitle } from '../lib/urlState'
+import { CloseIcon, PosterImage } from './ui'
 
 export interface PosterGridItem {
+  /** Unique in the grid: our title id, or "movie:123" for a search result. */
   titleId: string
   tmdbId: number | null
   mediaType: 'movie' | 'tv'
@@ -11,65 +13,58 @@ export interface PosterGridItem {
   name: string
   year: number | null
   posterPath: string | null
+  /** A person's number for it, printed on the poster. Yours, unless `scoredBy` says whose. */
+  score?: number | null
 }
 
-interface PosterGridProps {
+/** Posters three across, edge to edge. The picture says the name. */
+export function PosterGrid({
+  items,
+  onOpenTitle,
+  onRemove,
+  scoredBy,
+}: {
   items: PosterGridItem[]
   onOpenTitle: OpenTitle
-  /** When set, tiles grow a remove control (manage mode). */
+  /** While a list is being edited: each poster carries its own way out. */
   onRemove?: (titleId: string) => void
-}
-
-// The 3-column poster grid shared by profile sections and playlists.
-export function PosterGrid({ items, onOpenTitle, onRemove }: PosterGridProps) {
+  /** Whose numbers these are, when they are not yours. */
+  scoredBy?: string
+}) {
   return (
-    <div className="grid grid-cols-3 gap-3">
+    <ul className="bleed-x grid grid-cols-3 gap-0.5">
       {items.map((it) => (
-        <div key={it.titleId} className="relative">
+        <li key={it.titleId} className="relative">
+          <button
+            type="button"
+            disabled={it.tmdbId === null}
+            onClick={() => it.tmdbId !== null && onOpenTitle(it.tmdbId, it.mediaType, { part: it.part ?? null })}
+            aria-label={`${it.name}${it.year ? `, ${it.year}` : ''}${typeof it.score === 'number' ? `. ${scoredBy ?? 'You'} gave it ${formatScore(it.score)}` : ''}`}
+            className="mp-poster-button block w-full"
+          >
+            <PosterImage named path={it.posterPath} name={it.name} size="w342" className="aspect-[2/3] w-full" />
+          </button>
+          {typeof it.score === 'number' && (
+            <span
+              aria-hidden
+              className={`t-num pointer-events-none absolute left-0 top-0 px-2 py-1.5 ${scoredBy ? 'bg-ink text-light' : 'bg-accent text-on-accent'}`}
+              style={{ fontSize: 24 }}
+            >
+              {formatScore(it.score)}
+            </span>
+          )}
           {onRemove && (
             <button
               type="button"
               onClick={() => onRemove(it.titleId)}
               aria-label={`Remove ${it.name}`}
-              // hit area only: the badge keeps its 28px look, the reach grows to 44px
-              className="absolute -right-1.5 -top-1.5 z-10 grid h-7 w-7 place-items-center rounded-full bg-coral text-bg shadow-[0_6px_16px_-6px_rgba(0,0,0,0.8)] transition-transform before:absolute before:-inset-2 before:content-[''] active:scale-90"
+              className="absolute right-0 top-0 grid h-11 w-11 place-items-center bg-ink text-light active:opacity-80"
             >
-              <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.6" strokeLinecap="round" aria-hidden>
-                <path d="M6 6l12 12M18 6 6 18" />
-              </svg>
+              <CloseIcon size={18} />
             </button>
           )}
-          <button
-            type="button"
-            disabled={it.tmdbId === null}
-            onClick={() =>
-              it.tmdbId !== null && onOpenTitle(it.tmdbId, it.mediaType, { part: it.part ?? null })
-            }
-            className="mp-poster-button w-full text-left disabled:opacity-70"
-          >
-            <div className="mp-poster-art relative aspect-[2/3] w-full overflow-hidden rounded-xl border border-line/60 bg-surface-2">
-              {it.posterPath ? (
-                <img
-                  src={posterUrl(it.posterPath, 'w342')}
-                  alt=""
-                  loading="lazy"
-                  className="h-full w-full object-cover"
-                />
-              ) : (
-                <span
-                  aria-hidden
-                  className="grid h-full w-full place-items-center font-display text-2xl font-semibold text-bg"
-                  style={{ backgroundImage: 'linear-gradient(160deg, #51C5BE, #3E7CB8)' }}
-                >
-                  {it.name.charAt(0)}
-                </span>
-              )}
-            </div>
-            <p className="mp-poster-title mt-2 line-clamp-2 text-[12px] font-medium leading-snug">{it.name}</p>
-            <p className="font-mono text-[10px] text-muted">{it.year ?? '\u00A0'}</p>
-          </button>
-        </div>
+        </li>
       ))}
-    </div>
+    </ul>
   )
 }

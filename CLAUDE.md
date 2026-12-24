@@ -11,9 +11,10 @@ agreement vs. clash. Each session snapshots its rubric at creation
 
 ## Locked — do not redesign or rename
 
-- The moat: weights live on the GROUP; one Mashed score per title (always
-  teal, labelled "Mashed"); the blind Reveal; disagreement-as-headline
-  (most contested + most united category, per-category outlier).
+- The moat: weights live on the GROUP; one Mashed score per title (always the
+  black condensed numeral, always labelled "Mashed"); the blind Reveal;
+  disagreement-as-headline (most contested + most united category,
+  per-category outlier).
 - Stack: React + TS + Vite, Tailwind v4 (CSS-first `@theme` in
   `src/index.css` — no tailwind.config.js), Capacitor (android/ + ios/
   generated), Supabase (Auth + Postgres + Realtime + RLS), push via
@@ -21,9 +22,13 @@ agreement vs. clash. Each session snapshots its rubric at creation
   (including a router — deliberately absent so far). Capacitor plugins in use:
   push-notifications, plus share + filesystem (2026-07-25, for the shareable
   Reveal card — `navigator.share` with files is unreliable in WKWebView).
-- Design tokens + fonts (Bricolage Grotesque / Hanken Grotesk / Azeret Mono)
-  live in `src/index.css` and `index.html`. Score ramp 1→10 coral→gold→lime is
-  `src/lib/scoreColor.ts`.
+- The look is **House Lights** (the owner's pick, 2026-12-23; the system is
+  `DESIGN.md`). A page is the colour of a film: dim everywhere, lit only for a
+  night this viewer has seen revealed. `src/lib/filmColour.ts` turns a poster
+  into a hue and a palette, `src/lib/ground.ts` puts it on the page. One font
+  family (Mona Sans, weight + width axes, `index.html`); tokens in
+  `src/index.css`. There is no score ramp: a score is a number, and a band as
+  long as the number.
 
 ## THE ONE RULE THAT MUST NOT BE WRONG
 
@@ -38,7 +43,7 @@ locked score — it also grows the session's rubric snapshot append-only).
 Any schema change touching this needs both test suites updated and passing:
 
 - `npx supabase test db` — pgTAP, `supabase/tests/blind_read_test.sql`
-  (633 assertions across 23 files as of 2026-12-04)
+  (690 assertions across 24 files as of 2026-12-24)
 - `powershell -File scripts\verify-rls.ps1` — portable-Postgres twin
   (see `scripts/verify-rls/README.md`)
 - `powershell -File scripts\check-grants.ps1` — the GRANTS LAW text lint
@@ -105,8 +110,11 @@ removed or moved:
    a `message_reports` row for the blocked person's latest message in that
    conversation, so a block lands in `moderation_queue` under the same 24-hour
    clock. Membership is checked first — that is what stops it becoming a way
-   to report messages you could never see. Callers must pass the conversation
-   (ThreadScreen does).
+   to report messages you could never see. Callers pass the conversation when
+   they have one (ThreadScreen does); without one `blockUserRpc` finds the last
+   chat you heard from them in. Someone who never wrote to you has nothing to
+   report, so only the block is kept. `review-notes.txt` says exactly that: do
+   not let it claim that every block files a report.
 5. **Acting within 24 hours** — the moderation queue, oldest first, overdue
    flagged.
 
@@ -138,6 +146,14 @@ purpose: flags hold nothing per-user and load before anyone signs in), and
 otherwise only `tmdb-search` (which the anon key may call — `verify_jwt`
 accepts it, confirmed against hosted). Any other signed-out `/rest/v1/` call
 is an account-scoped read that leaked in.
+
+**Signed out, the address still works (2026-12-24, `lib/signedOutPage.ts`).**
+There are no tabs or stack here, so every page is an entry in the browser's
+own history and carries what it shows (`history.state.signedOut`). A link to a
+film, a season or an episode opens it with no account. Everything else keeps
+the address it was opened over, so a link that needs an account is still there
+after sign-in: App reads the address again when someone signs in, and puts `/`
+in its place when the person changes or signs out.
 
 ## FEATURE FLAGS (2026-09-29)
 
@@ -307,6 +323,33 @@ has the product rules and the reward-loop law's "Trophies" amendment. The laws:
   `GroupGamesSettings` and `TrophyShelf` live on the group page;
   `HouseRulesSheet` asks for the terms up front.
 
+## THE YARDSTICK, THE SHAPE, THE EMPTY CHAIR (2026-12-23)
+
+Three things no other film app has; DESIGN.md has the product rules. The laws:
+
+- **The Yardstick** (`lib/yardstick.ts`, `useMarks`) stands your own past films
+  on the row you are moving. It reads YOUR scores only, answers a number you
+  already chose and never suggests one, says nothing under 3 past scores in a
+  category, and leaves out the title on the card (or "Rate it again" would
+  anchor to your old answer).
+- **The Shape** (`round_lines`) is 24 samples from opening to credits. **The
+  Empty Chair** (`round_guesses`) is one sealed guess per absent member.
+  `20261223120000_lines_and_guesses.sql`; both tables are RPC-only, hold no free
+  text, and never get a policy or a grant that reads them directly.
+- **THE ONE RULE covers both: your own first, then everyone else's.** While a
+  round is blind you read your own line and nothing else, not even whether
+  anyone drew one. After the Reveal you need a locked card AND a line of your
+  own; until you draw you are told only how many are waiting. A guess is made by
+  someone who has seen the scores, so the member it is about learns only WHO
+  left one until their own card is locked.
+- A blind line can be redrawn; a line drawn after the Reveal cannot, and
+  `save_round_line` takes the round's row lock so a redraw can never land after
+  its author saw the others. A chair can be guessed about for 7 days, by members
+  who scored, about members who were in the group at the Reveal.
+- **No tallies, ever.** Nobody is told who guesses best or draws closest. Both
+  are in the export (`my_round_lines`, `my_round_guesses`), and the guesses about
+  you are not: those are theirs.
+
 ## GENRE RUBRICS (2026-10-03)
 
 `supabase/migrations/20261003150000_genre_rubrics.sql` stores what people chose;
@@ -372,14 +415,15 @@ surfaces: search, the filtered grid, and every shelf. `src/lib/streaming.ts`
   apply. If there is none (an older `tmdb-search`, or it failed) the section
   hides and nothing filters unseen. A pick the region doesn't list drops out.
 - The picks persist per device (`mp.discoverStreaming`), like the Type filter,
-  and a line under Filters always says what is on ("Only titles you can
-  stream on Netflix or HBO Max."). It works signed out: it reads no one's data.
+  and what is on always shows: every filter that counts is a chip under the
+  search, and a tap on it takes it off. It works signed out: it reads no one's
+  data.
 
 ## THE FRESH-EYES PASS (2026-12-04)
 
 Behaviour the 2026-12-04 pass added. Each is a rule, not a nicety.
 
-- **A scorecard in progress is never lost.** RoundScorer seeds its sliders
+- **A scorecard in progress is never lost.** RoundScorer seeds its rows
   ONCE per round (the component is keyed by session id); a realtime ping, the
   5s lock poll or a background reload must never write over what is being
   typed. `src/lib/scoreDraft.ts` keeps a device-only draft in localStorage
@@ -391,18 +435,24 @@ Behaviour the 2026-12-04 pass added. Each is a rule, not a nicety.
   the title page and the discussion show the full-screen error only while
   nothing has loaded; after that a failed refresh keeps the content and says
   so in a line. Loads carry a sequence guard so a slow old response cannot
-  land over a newer one. Errors print beside the control that failed.
+  land over a newer one. Errors print beside the control that failed, and
+  their words come from `saidWhy(err, plain)` (`src/lib/saidWhy.ts`): it passes
+  on a sentence the server wrote for a person, and says `plain` for a dropped
+  connection or anything technical. Never render `err.message` yourself.
 - **Resume means reload.** Realtime does not replay what it missed while the
   phone slept. App bumps `refreshTick` when the page becomes visible again
   (15s throttle) and on a push tap, and refetches the group list; Home,
-  GroupScreen, SessionPanel and the members list reload on it. `refreshGroups`
+  GroupScreen, SessionPanel, the members list, the inbox, an open chat and the
+  unread count reload on it, through a `seenTick` ref where a mount has already
+  loaded. `refreshGroups`
   keeps the same array when nothing changed, because every screen keys its
   loads on `groups`.
 - **Members travel with their group.** App holds `{ groupId, list }` and hands
   out a stable empty list while it belongs to another group, so a switch
   never counts the last group's locks under the new group's name.
   RoundScorer's `rosterReady` refuses to call a round "all in" on an empty
-  roster.
+  roster, so NightScreen asks for the names until they arrive: without them a
+  sealed card waits for nobody and the Reveal never comes up.
 - **Back keeps your place.** `openTitle`/`pushView` record `window.scrollY`
   per stack depth; `popView` restores it, holding the offset until the
   remounted page is tall and steady (2.5s cap) and letting go on any touch.
@@ -417,8 +467,8 @@ Behaviour the 2026-12-04 pass added. Each is a rule, not a nicety.
   first render after Back is the same page, and Discover unmounts on every
   round trip, so DiscoverScreen keeps a module-level memo per account
   (`memoFor`): the query, the filter picks, the last finished search, the last
-  filtered grid, every loaded shelf, the "Because you rated" seeds and
-  whether the filter panel was open, in memory only. It is read once at
+  filtered grid, every loaded shelf and how far along it was, the "Because you
+  rated" seeds and the open line under "More to browse", in memory only. It is read once at
   mount (`useMemo`), stamped `leftAt` on unmount, and a visit more than 30
   minutes after that starts from an empty memo. `useTmdbSearch` takes those results as its
   `seed` and fetches nothing. Never add scroll code to DiscoverScreen itself.
@@ -426,7 +476,8 @@ Behaviour the 2026-12-04 pass added. Each is a rule, not a nicety.
   `retry` and `settled`; one side failing still shows the other, and nothing
   at all is a failure. Callers print "Search is not responding." with Try
   again (StartRound, Discover), and "No matches" only for a settled search.
-  Discover's shelves do the same through `CatalogueDown` on the first shelf.
+  Discover's shelves do the same: the first one says it (`Problem`) with Try
+  again, and the rest stay out of the way.
   The same law holds in the sheets: ShareToChatSheet and GroupInviteSheet show
   a failed load as a failure with Try again, never as an empty list, and the
   invite sheet renders no Start control on a rubric it could not read (a
@@ -449,17 +500,15 @@ Behaviour the 2026-12-04 pass added. Each is a rule, not a nicety.
   reader is within 120px of the end, and loading earlier messages keeps the
   message that was on top where it was.
 - **A section loads and fails on its own.** ProfileScreen holds a load state
-  per section and retries only what failed (`LoadFailed`); counts stay hidden
-  until loaded. `verifyCurrentPassword` (api.ts) says "Current password is
-  incorrect" only for `invalid_credentials`; any other failure is "Could not
-  check your password. Try again." FollowSettings has no heading or top
-  margin of its own: it is the first block under Profile's "Privacy".
-  PublicProfileScreen takes `viewerId`: null (signed out) or your own id
-  means no Follow block and no follow request.
-- **An emailed code works once.** Profile's password form checks the
-  recovery code with `verifyRecoveryCode`, remembers that it passed
-  (`pwCodeVerified`), and a retry after a refused password calls only
-  `updateMyPassword`. Sending a fresh code or closing the form forgets it.
+  per section and retries only what failed; counts stay hidden until loaded.
+  `verifyCurrentPassword` (api.ts) says "Current password is incorrect" only
+  for `invalid_credentials`; any other failure is "Could not check your
+  password. Try again." PublicProfileScreen takes `viewerId`: null (signed
+  out) or your own id means no Follow, no Block and no request for either.
+- **An emailed code works once.** `PasswordSetting` checks the recovery code
+  with `verifyRecoveryCode` and remembers that it passed, so a retry after a
+  refused password calls only `updateMyPassword`. Sending a fresh code or
+  closing the form forgets it.
 - **Signing out needs the server.** `signOutLocal` is not an offline
   sign-out: auth-js asks the server first and drops the stored session only
   on 401, 403 or 404 (which is what the delete-account path relies on).
@@ -542,8 +591,9 @@ Behaviour the 2026-12-04 pass added. Each is a rule, not a nicety.
   shares `loadGroupHistory` with `fetchGroupLog` — the log always loaded every
   member's card and discarded it, so history costs ZERO extra queries and no
   new RLS surface. UI: `GroupHistoryScreen` on the view-stack
-  (`{kind:'groupHistory', groupId}`), entered through GroupLog's memory strip
-  (same 3-night floor, so the door never opens onto "not enough nights").
+  (`{kind:'groupHistory', groupId}`), "The story so far", entered from the foot
+  of GroupLog (same 3-night floor, so the door never opens onto "not enough
+  nights").
   Copy earns itself: `commonGround` returns the LEAST-BAD category, so below
   1.6 it reads "You agree on X" and above it "Closest you get is X" — 4.7
   points apart is not agreement.
@@ -557,10 +607,10 @@ Behaviour the 2026-12-04 pass added. Each is a rule, not a nicety.
   card silently ships in a system font. Delivery: `@capacitor/share` +
   `@capacitor/filesystem` on native (navigator.share with files is unreliable
   in WKWebView), Web Share then download on web. `ShareRevealSheet` previews
-  the real card before it goes. SessionPanel's `revealHeadline` returns a
-  DISCRIMINATED UNION rendered two ways (colored JSX, flat card text) — one
-  source of truth for the branch that once produced "United on Story. Split
-  over Story."
+  the real card before it goes. `lib/revealHeadline.ts` returns a
+  DISCRIMINATED UNION that the night, Home's last night and the card all say:
+  one source of truth for the branch that once produced "United on Story.
+  Split over Story."
 - `src/lib/urlState.ts` — the app's location AS A URL, and the owner of
   `StackView` / `stackKey` (moved out of App.tsx so a view kind with no URL
   fails to compile rather than silently becoming unlinkable). Deliberately NOT
@@ -568,9 +618,10 @@ Behaviour the 2026-12-04 pass added. Each is a rule, not a nicety.
   so `stateToPath` / `pathToState` are a serialiser between them (~80 lines, no
   dependency — CLAUDE.md's "ask before adding a router" answered by not
   needing one). Paths: `/` `/discover` `/rate` `/profile`, `/film|show/:tmdbId`,
-  `/u/:userId`, `/list/:playlistId`, `/group/:id/history`, `/messages`,
-  `/messages/:conversationId` (rebuilds a TWO-entry stack so Back reaches the
-  inbox — the same shape the push handler builds), `/new-group`; anything else
+  `/u/:userId`, `/list/:playlistId`, `/group/:id/history`,
+  `/group/:id/night/:sessionId`, `/messages`, `/messages/:conversationId` (over
+  the Messages tab, so Back reaches the inbox), `/moderation`, `/rewards`,
+  `/new-group`; anything else
   falls back to Home. `discussGroupId`/`discussSeed` stay OUT of the URL: a
   shared link must not reopen someone else's half-written comment prompt.
   App.tsx syncs both ways and the two must not chase each other: it pushes only
@@ -579,9 +630,12 @@ Behaviour the 2026-12-04 pass added. Each is a rule, not a nicety.
   those leaves a history entry that parses to the same state, so Back would
   bounce the user straight forward again. `popstate` corrects a non-canonical
   URL itself, because popping onto an unknown path while already on Home
-  changes no state and the effect would never run. A deep link survives sign-in
-  via `pendingDeepLinkRef` (the auth reset fires on the first session too and
-  would otherwise dump a new signup on Home).
+  changes no state and the effect would never run. The address is the only
+  memory of where you were: signing in carries on from it, and signing out (or
+  somebody else signing in) puts `/` in its place. One page-sized thing has no
+  address, the solo card. While it is open it holds a history entry of its own
+  (`src/lib/ownBack.ts`), so the browser's Back closes the card, asking first
+  when scores would be lost, and App's `popstate` leaves the page under it alone.
 - WEB (2026-07-27): the browser build was always there — Capacitor only wraps
   `dist/`, and all four Capacitor call sites are `isNativePlatform()`-guarded.
   Deploy topology is a static landing page at `mashpotato.app` (`web/`, hand
@@ -613,7 +667,8 @@ Behaviour the 2026-12-04 pass added. Each is a rule, not a nicety.
 - `src/lib/api.ts` — every Supabase call; screens never import the client.
   Member ratings live in `member_scores.scores` (jsonb map) plus an optional
   one-sentence take (`member_scores.one_liner`, ≤140 — same row so THE ONE
-  RULE seals it; revealed as the "In one sentence" strip;
+  RULE seals it; revealed as the "In one sentence" strip, minus anyone you
+  blocked, which SessionPanel leaves out itself;
   `late_score_session` carries it as a defaulted 3rd param); rubrics are PER
   MEMBER in `member_rubrics` (mashed client-side); personal presets in
   `user_rubrics` (one ★ favorite — it's what seed_member_rubric submits when
@@ -691,7 +746,10 @@ Behaviour the 2026-12-04 pass added. Each is a rule, not a nicety.
   scope is the entire justification for a function that reads other people's
   DMs; ordered OLDEST first because the clock starts at the first report),
   `resolve_report` (dismiss / remove / ban; **dismiss UN-hides** an
-  auto-hidden comment, or three bad-faith reports become a permanent mute),
+  auto-hidden comment, take, argument or chat message, or three bad-faith
+  reports become a permanent mute. The exception is a DM, where one report
+  hides a message from its reporter alone: that is their wish and stays;
+  20261224090000),
   `set_user_banned` (refuses self-moderation), `moderation_log`. Client:
   `ModerationScreen` on the view-stack (`{kind:'moderation'}`, `/moderation`,
   base tab Profile), reached from Profile's settings cluster when
@@ -736,102 +794,92 @@ Behaviour the 2026-12-04 pass added. Each is a rule, not a nicety.
   LOCALLY (`signOutLocal` — the server no longer knows the token).
   Export (`fetchMyExport`) = solo ratings + saved + own group scorecards
   (incl. one-liners) + takes + playlists + rubric presets.
-- TABS (2026-07-17 restructure): Home, Discover, Rate, Profile. The old
-  Group tab MERGED into Rate; stored `mp.activeTab` value 'group' migrates
-  to 'rate' in readStoredTab. The header is the brand plus ONE top-right slot
-  (`HEADER_ACTION_ID`); screens portal their settings control into it with
-  `HeaderAction` (ui.tsx), so Rate and Profile share one findable corner.
-  BOTTOM NAV (2026-07-27): labels sit UNDER the icons — five destinations do
-  not fit beside their text at a tap target worth hitting — icons are 22px,
-  and **Rate is the centre of five and the only FILLED icon**, a 29px GOLD
-  star with a gold active skin instead of teal (DESIGN.md: personal numbers
-  are gold; rating is what the app is for). The fifth item, **More**, is NOT a
-  tab: `TabId` stays four values and `MoreSheet` opens over the current screen,
-  so it costs no URL, no `mp.activeTab` migration and no base tab. It holds
-  destinations that already existed somewhere cramped — Messages (a single
-  header icon), Start a new group, and Reports for moderators — plus
-  Privacy/Support. It carries a coral dot when messages are unread.
-- `src/screens/` — Auth (password, signup codes, forgot-password codes,
-  passwordless "Email me a sign-in code"), CreateGroup, Home (CROSS-GROUP
-  overview: stats strip [groups/rated/saved] — each tile is a BUTTON that
-  lands on the Profile section it counts (`ProfileSection`, anchors
-  `#profile-groups|rated|saved`; App holds `profileFocus`, ProfileScreen
-  scrolls once `loading` clears and calls `onFocusHandled` so a repeat tap
-  works) + live rounds w/ inline RSVP +
-  latest reveals + "From your list" saved shelf + trending/popular tail),
-  Discover (streaming-style shelf stack: ONE combined film+TV lineup of
-  TMDB lists + genre/era/acclaim recipes + per-side "Because you rated"
-  rows, lazy rect-check LazyShelf, cached via fetchShelf; search covers
-  films AND shows together — no Film/TV toggle anywhere, the Type filter
-  [All/Films/Shows] lives in the filter panel and persists as
-  mp.discoverMedia), TitleDetail (+ add-to-playlist sheet),
-  Profile — the 4th TAB (identity, groups w/ visibility toggles, playlists,
-  friends, poster grids, Account section, export, Danger zone; onBack
-  optional — present only when pushed on the stack),
-  Group[Screen] — the RATE tab body: group switcher chips, with the labelled
-  Settings pill in the HEADER slot toggling the settings cluster (how the
-  group scores + mashed rubric + per-member editor, members + Manage:
-  rename/remove/leave/delete). The cluster renders visually right under the
-  header via flex `order` while staying late in the DOM → SessionPanel
-  (the WHOLE round lifecycle: blind → components/RoundScorer.tsx inline
-  sliders/one-liner/lock/reveal-in-place; sealed; revealed w/ late score +
-  backfill; session===null renders the `startRound` prop; a
-  `viewSessionId` prop shows ANY past night — GroupLog rows set it, so
-  sealed/late scoring reaches every old reveal, with an "earlier night"
-  banner + Back to the latest; the dot plot is colored per member with a
-  name legend, and the reveal hero taps through to TitleDetail; the
-  blind round carries "Wrong title? Call off this round" (`cancel_session`,
-  20260726150000 — blind only, owner-or-starter, HARD delete so member_scores
-  and session_rsvps cascade; the confirm counts the scorecards it discards.
-  Without it a mistaken round was a trap: no delete policy exists, no second
-  round can start while one is blind, and revealing needs two locked cards);
-  revealed footer pairs "Rate it again" with "Start the next round" —
-  re-rating is a FRESH blind round on the same title [any member, current
-  rubric, one-blind-round guard, old night stays in the log; DESIGN.md
-  "Re-rate rounds"], the LATEST reveal is the group's current verdict
-  [TitleDetail marks older nights "an earlier round", Combined counts
-  latest-per-group], and GroupInviteSheet's CTA becomes "Rate it again
-  with X" via `hasGroupRatedTitle`) →
-  components/StartRound.tsx (dual search w/ All/Films/Shows chips + manual
-  type pair + GroupInviteSheet) opened for next rounds → log → recs →
-  components/GroupPoll.tsx ("What's next?" votes: owner opens 2-5 options
-  via create_group_poll, members cast one switchable ballot each
-  [poll_votes, self-only + open-only RLS], live tally over realtime,
-  close_group_poll crowns the majority winner [ties = option order] and
-  the winner rolls into GroupInviteSheet; PostgREST embeds need
-  poll_options!poll_options_poll_id_fkey because the winner FK is a second
-  relationship) → watchlists (content, not settings). Every round is an invite (RSVP shows
-  for groups of 2+). First run is GuidedSetup (real actions, tracked server-side in
-  `onboarding_progress`; Profile can restart it), then the app opens
-  GROUP-LESS (Home/Discover/Profile work; Rate shows a NoGroupYet card), with
-  no forced create-group gate. FirstRunTour is replay-only (Profile →
-  "Replay the walkthrough"; the slides and the `mp.onboarded`/`mp.toured`
-  flags were removed 2026-10-01 as dead code): each step
-  names a `data-tour` anchor (nav tabs carry `tab-<id>`, the settings pill
-  carries `settings`), the tour measures that element's rect and cuts a
-  SPOTLIGHT around it (transparent box + 9999px shadow spread, so it
-  survives prefers-reduced-motion, which flattens `mp-tour-pulse`), and
-  switches to each step's real screen; a missing anchor falls back to a
-  plain dim.
-  useTmdbSearch takes
-  'movie' | 'tv' | 'both' and returns TaggedResult (per-item mediaType);
-  PosterResultGrid consumes tagged results. Shared UI recipes (fieldClass,
-  CtaButton, GroupMark, VisibilityChip, ScoreSliderRow — the one
-  score-slider row, "N/10" readout — plus HeaderAction/SettingsButton/
-  IconButton/GearIcon, the one settings affordance, and WhereToWatch /
-  WhereToWatchLine) live in `src/components/ui.tsx`; the
-  design system is documented in `DESIGN.md`.
-  WHERE TO WATCH: `fetchWatchProviders` is memoised per `mediaType:tmdbId`, so
-  a repeated row is free, but TMDB has no batch endpoint — N titles is N edge
-  calls. So availability sits only where a group COMMITS: the full
-  `<WhereToWatch>` card on TitleDetail, and the compact self-fetching
-  `<WhereToWatchLine>` on StartRound's picked card and GroupPoll's ballots.
-  NOT on poster grids (PosterGrid is shared with profile sections — N tiles
-  would be N calls, and a tile already leads to TitleDetail). The line leads
-  with streaming and only falls back to rent/buy, because the question at a
-  decision point is "can we put this on tonight". The JustWatch attribution is
-  a provider REQUIREMENT and lives in the one recipe (`JustWatchCredit`, which
-  Discover's Where to watch filter shows too) — never re-typed.
+- TABS (2026-12-23): Home, Discover, Groups, Messages, You. Five words, no
+  icons, no More sheet. The ids are older than the names: Groups is `rate`
+  (`/rate`), You is `profile` (`/profile`). Which tab you were on is not
+  stored: `/` opens Home. Messages is a real tab
+  (`/messages`) and carries the unread count. The bar is hidden on a night and
+  in a thread, where the bottom edge belongs to Lock and to the composer. App
+  draws the top of Discover, Messages and the empty Groups tab; the group page
+  and You draw their own, because they have better names than the tab does.
+- Every movie night is its own page, `/group/:id/night/:sessionId`, pushed on
+  the view stack like a title. Home, the log and a push notification (its
+  `session_id`) all open the same one.
+- `src/screens/` (rebuilt 2026-12-24; DESIGN.md "Screen composition" says what
+  each page is for, and every component opens with what it does):
+  - **Home** — the live round that needs you as the film itself (`RoundHero`,
+    with the RSVP on it), or the last night (`NightHero`); the other rounds and
+    nights; what to watch next (`NextUp`); the people you follow. It is the one
+    screen that sets the HOUSE film.
+  - **Discover** — `SearchBand`, All / Films / Shows, the filters in a sheet
+    (`DiscoverFilters`) and as chips once they are on, at most five open
+    shelves (`LazyShelf`), and the rest as lines in `BrowseMore`. The shelves
+    are data in `lib/discoverShelves.ts` (TMDB lists plus genre, era and
+    acclaim recipes, film and show mixed); the Type choice persists as
+    `mp.discoverMedia`.
+  - **Group** (the Groups tab) — `GroupTop` (the name is the switcher),
+    `GroupPeople`, `GroupRound` or `StartRound`, `GroupNext` (the vote, the
+    lists), `GroupLog`, `TrophyShelf`. App mounts a fresh one per group.
+    Everything about running the group is a line in `GroupSettings`.
+  - **Night** — one night, whatever state it is in: `SessionPanel` owns the
+    whole lifecycle (blind card in `RoundScorer`; sealed for a member with no
+    locked card; revealed, with late scoring, backfill, the games, the Shape and
+    the Empty Chair, which asks whose card first once more than two people
+    missed it). A blind round carries "Call off this round"
+    (`cancel_session`, 20260726150000: blind only, owner or starter, a HARD
+    delete so the cards and RSVPs cascade, and the confirm counts the scorecards
+    it discards). Without it a mistaken round is a trap: no second round can
+    start while one is blind, and revealing needs two locked cards. "Rate it
+    again" is a FRESH blind round on the same title (any member, current rubric,
+    one blind round at a time, old night stays in the log; DESIGN.md "Re-rate
+    rounds"); the LATEST reveal is the group's verdict, and `GroupInviteSheet`
+    says so via `hasGroupRatedTitle`.
+  - **TitleDetail** — `TitleHero`, the nights your groups had with it
+    (`TitleNights`), "Score it with X", the solo card (`SoloCard`, one sitting,
+    the page is only the card while it is open), `SaveLists`, `ShowParts` for a
+    show, then `LongText`, `TitleWatch`, `TitleCrowd`, `CastRow` and
+    `DiscussionSection`.
+  - **Messages** and **Thread** (`InboxRow`, `ChatMessage`, `MessageSheet`,
+    `ChatOptions`, `Composer`), **Profile** (You) and **PublicProfile**
+    (`FilmScale`, `YouTwo`, `BlockThem`), **Playlist**, **GroupHistory**,
+    **CreateGroup**, **Rewards**, **Moderation**, **Auth** and
+    **SignedOutShell**.
+  - Votes (`GroupPoll`): the owner lines up 2 to 5 films (`VoteBuilder` →
+    `create_group_poll`), members cast one switchable ballot each (`poll_votes`,
+    self-only and open-only RLS), the tally is live, and `close_group_poll`
+    crowns the majority; the winner rolls into `GroupInviteSheet`. PostgREST
+    embeds need `poll_options!poll_options_poll_id_fkey` because the winner FK is
+    a second relationship.
+  - First run is `GuidedSetup` (real actions, tracked server-side in
+    `onboarding_progress`; You can restart it), then the app opens GROUP-LESS if
+    there is no group: nothing forces one. `FirstRunTour` is replay-only (You →
+    Settings → Help and contact). Each step names a `data-tour` anchor (the tabs
+    carry `tab-<id>`, Settings carries `settings`) and lights that element; a
+    missing anchor falls back to a plain dim.
+- **Shared parts** live in `src/components/ui.tsx` (fields, `CtaButton`,
+  `Action`, `Problem`, `SectionTitle`, `Chip`, `Switch`, `PageHead`,
+  `HeaderAction`, the icons, `WhereToWatchLine`, `JustWatchCredit`) and beside
+  it: `ScoreRows` is the one way to score anything, `RubricRowsEditor` the one
+  rubric editor, `SettingLine` one thing you can set, `Ask` the second step of
+  anything hard to take back (it takes the focus and hands it back,
+  `hooks/useKeepPlace.ts`), `Sheet` every sheet.
+  A THUMB SCROLLING PAST NEVER SCORES. `hooks/useBandDrag.ts` decides what
+  counts as a touch on a score or a weight: a move, once it is more sideways
+  than up or down; a tap, taken from the browser's `click`, because a finger
+  that comes down to stop a moving page sends a `pointerup` and no `click`; and
+  a gesture the page takes over puts the old value back. Setting a value on
+  `pointerup` changed scores on every scroll (caught in review, 2026-12-24). `useTmdbSearch` takes 'movie',
+  'tv' or 'both' and tags each result with its `mediaType`. The design system is
+  `DESIGN.md`.
+- WHERE TO WATCH: `fetchWatchProviders` is memoised per `mediaType:tmdbId`, so a
+  repeated row is free, but TMDB has no batch endpoint: N titles is N edge calls.
+  So availability sits only where a group COMMITS: `TitleWatch` on a title's page
+  and the compact `<WhereToWatchLine>` on StartRound's picked film and the vote.
+  Never on a grid or a shelf (a poster already leads to the title's page). The
+  line leads with streaming and only falls back to rent or buy, because the
+  question at a decision point is "can we put this on tonight". The JustWatch
+  attribution is a provider REQUIREMENT and lives in one place
+  (`JustWatchCredit`, which Discover's filter shows too), never re-typed.
 - Push notifications (APNs-direct; FCM slots in when Android ships):
   `device_tokens` (self-only RLS; `register_device_token` RPC handles device
   hand-me-downs), `notification_config` (service-only singleton; EMPTY row =
@@ -885,33 +933,34 @@ Behaviour the 2026-12-04 pass added. Each is a rule, not a nicety.
   MessagesScreen watches it too, which crashed the app until the topics
   diverged; the older scope-named channels only survive because exactly one
   component is ever mounted per scope.
-  UI: `{kind:'messages'}` and `{kind:'thread', conversationId}` on the App
-  view-stack (`MessagesScreen` / `ThreadScreen`). The envelope
-  (`MessagesButton`) is App-owned because it is cross-tab, and sits LEFT of
-  the portal slot in the header — React children and portal children in the
-  SAME node fight over unmount order, so they get separate containers.
-  `UnreadBadge` is the app's first real badge primitive.
-  Thread interactions: tapping a BUBBLE opens the action sheet (five
-  reactions + Reply / Delete-or-Report / Cancel) — long-press is not
-  reachable in a webview, so a plain tap carries it. Reply sets a quoted
-  preview above the composer; "Seen" reads from
-  `conversation_read_receipts`; the header kebab holds mute / archive /
-  leave (leave only for custom chats). `ShareToChatSheet` sends a title or
-  playlist as a card from TitleDetail, resolving the titles row only ON SEND
-  so browsing never writes one; its optional note rides INSIDE the card
-  (a share card must render `body` too, or the note vanishes).
-  Moderation: the thread menu carries Block for DMs (two-step, and the copy
-  is PRECISE — a block stops a DM but only hides in a group chat, because you
-  both belong in the room); Profile's settings cluster lists **Blocked
-  people** with Unblock, closing a gap that had existed since 2026-07-14
-  (a delete policy with no client path). The terms gate is checked UP FRONT
-  via `fetchTermsAccepted` and shows house rules before you type —
-  DiscussionSection instead string-matches `post_comment`'s exception text,
-  coupling a UI branch to a message asserted in two suites; do not copy that.
+  UI: Messages is a tab and `{kind:'thread', conversationId}` is a view over it
+  (`MessagesScreen` / `ThreadScreen`). App counts the unread for the tab bar.
+  Thread interactions: tapping a message opens `MessageSheet` (five reactions,
+  Reply, and Delete it, or Report it and Block) — long-press is not reachable
+  in a webview, so a plain tap carries it. Reply sets a quoted preview above the
+  composer; "Seen" reads from `conversation_read_receipts`; "Options" in the
+  header opens mute, archive, leave (custom chats only) and block (`ChatOptions`).
+  `ShareToChatSheet` sends a title or playlist as a card, resolving the titles
+  row only ON SEND so browsing never writes one; its optional note rides INSIDE
+  the card (a share card must render `body` too, or the note vanishes).
+  BLOCKING is offered on a message, in a chat's Options, on a take, and at the
+  end of a person's page (`BlockThem`), always in two steps with the one
+  sentence in `BLOCK_NOTE`. It also files a report on what they wrote (the take,
+  the message, or the last thing they said to you, if anything). The note is PRECISE: a block stops a DM but only hides
+  in a group chat, because you both belong in the room. You → Settings →
+  Blocked people undoes it. The terms gate is checked UP FRONT via
+  `fetchTermsAccepted`, wherever a server function refuses without it: a new
+  message, a film sent to a chat, asking to join a group, a round's take or
+  argument. `HouseRulesSheet` comes up first and then carries on with what you
+  were doing. DiscussionSection instead string-matches `post_comment`'s exception text, coupling a UI branch to
+  a message asserted in two suites; do not copy that.
   A message REQUEST comes from someone you share no group with, so
   `my_groupmates` cannot name them: both the inbox and the thread header fill
   those in via `fetchPeopleProfiles` (public_profile), or a request reads
-  "Someone" and cannot be judged.
+  "Someone" and cannot be judged. It is answered in the chat as well as in the
+  inbox (`RequestAnswer` stands where the composer would), and opening it does
+  not mark it read until it is accepted. What you were writing is kept per chat
+  until the app closes (`Composer`).
   PUSH (`new_message`, send-push v8): the trigger payload is ID-ONLY
   (message_id, conversation_id, actor_id) — the Edge Function resolves the
   sender name AND the message text with the service key, and picks recipients
@@ -922,7 +971,7 @@ Behaviour the 2026-12-04 pass added. Each is a rule, not a nicety.
   tap handler early-returned on unknown routing keys, silently dropping every
   message tap. A message tap lands on `[{messages}, {thread}]` so Back walks
   out to the inbox rather than Home.
-  SEARCH is `search_messages` (Postgres FTS over the generated tsvector),
+  SEARCH is `search_my_messages` (Postgres FTS over the generated tsvector),
   debounced 300ms in MessagesScreen; a non-null result set REPLACES the
   requests/conversations sections rather than filtering them, so an empty hit
   list reads as "nothing matches", not as an empty inbox.
@@ -973,6 +1022,23 @@ Behaviour the 2026-12-04 pass added. Each is a rule, not a nicety.
   20260725120000 are grandfathered.
 
 ## Current state
+
+**2026-12-24: the House Lights redesign** is on branch `redesign-1.2`, off
+`release-1.1`, as version 1.2.0. Every screen was rebuilt; the five tabs, a
+page per night and the three features above came with it.
+
+- Hosted is ready for it: `20261223120000_lines_and_guesses.sql` and
+  `20261224090000_put_messages_back.sql` went up on 2026-12-24 and the anon
+  probe passed (every function in them and both new tables answer 401), then
+  `tmdb-search`, which now answers "no detail" for adult titles. Nothing older
+  noticed: the first migration only adds, and the second changes two functions
+  only a moderator can call.
+- **Hosted is now AHEAD of `release-1.1` and `master`.** `db push` from either
+  will say remote migrations are missing locally and suggest a
+  `migration repair --status reverted`. Never run it: switch to this branch.
+- `review-notes.txt` on this branch describes THIS build, not 1.1.
+- `web/` still wears the old look: the landing page, its screenshots, and the
+  App Store's.
 
 **2026-10-04**
 

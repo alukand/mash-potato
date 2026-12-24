@@ -1,171 +1,82 @@
-Thank you for reviewing Mash Potato. New in this version: tokens (section
-4), plus rating TV seasons and episodes, a new shareable Reveal card, groups
-that review who joins, following friends, and round games for groups
-(section 5). Sections 1 to 3 cover the user-generated content safeguards,
-browsing without an account, and how to sign in.
+Thank you for reviewing Mash Potato. Friends score a film without seeing each
+other's numbers, then the scores come out together (the Reveal). Use the
+credentials above.
 
-=====================================================================
-1. GUIDELINE 1.2 - USER-GENERATED CONTENT
-=====================================================================
+1. USER-GENERATED CONTENT (1.2)
 
-All five required precautions are implemented. Here is exactly where to find
-each one.
+(a) Terms before registering or signing in. Launch the app, tap "Sign in" (top
+right) or "Start a group". "Before you join" appears first: no tolerance for
+objectionable content or abusive users. The sign-in form cannot be reached
+without "I agree to these rules". Full terms: https://mashpotato.app/terms
 
-(a) TERMS / EULA WITH ZERO TOLERANCE, SHOWN BEFORE REGISTERING OR LOGGING IN
-    Launch the app and tap the gold "Get started" button (top right). Before the sign-in form
-    appears you get a full-screen agreement headed "Before you join", stating
-    in bold that there is NO TOLERANCE FOR OBJECTIONABLE CONTENT OR ABUSIVE
-    USERS, and that offending content is removed and the account ejected. You
-    cannot reach the sign-in or create-account form without tapping "I agree
-    to these rules".
-    The agreement links to the full Terms of Use at
-    https://mashpotato.app/terms, and the same agreement is restated under the
-    button on the email sign-in/create-account form and password form.
-    (In the previous build this agreement appeared before a user's first post
-    rather than before registration. That is what changed.)
+(b) Filtering. Every comment, message, take and argument is checked on the
+server against a blocked-term list before it is stored. To see it: open a
+title, scroll to "The talk", choose "Movie Night", post a slur. It is refused.
 
-(b) FILTERING OF OBJECTIONABLE CONTENT
-    Every comment, message, take and fight argument is checked against a
-    blocked-term list on the server before it is stored; a match is refused
-    and never posts. To see it,
-    sign in, open any title, scroll to Discussion, tap "Movie Night" above
-    the thread, and post a take containing an obvious slur: the post is
-    rejected.
+(c) Reporting.
+Messages: Messages tab > a conversation > tap the other person's message >
+"Report it".
+Comments: a title > "The talk" > the three dots on someone else's comment >
+"Report it".
+Takes and arguments after a Reveal: "Report" under each one.
+Three reports hide the content until it is reviewed.
 
-(c) FLAGGING OBJECTIONABLE CONTENT
-    Messages: More (bottom right) > Messages > open a conversation > tap any
-    message bubble from the other person > "Report" in the sheet that opens.
-    Comments: open any title > Discussion > tap the menu on any comment that
-    is not yours > "Report".
-    Takes and fight arguments (on a revealed group round): tap "Report" under
-    any one that is not yours.
-    Content that draws three reports is hidden automatically while it waits
-    for review.
+(d) Blocking. Messages tab > a conversation with one person > "Options" >
+"Block". Or tap any name and use "Block" at the end of their page, or "Block"
+under a take. It asks once more and takes effect at once. It also sends us what
+that person wrote, as a report in the queue under (e): the take, or their
+latest message in a chat you share, if there is one.
+To undo: You > Settings > Blocked people.
 
-(d) BLOCKING ABUSIVE USERS
-    More > Messages > open a conversation > the menu in the top right >
-    "Block". It is a two-step confirm.
-    Blocking takes effect instantly: the person disappears from your view of
-    the app, and they can no longer message you. Blocking ALSO notifies us -
-    it files a report on that person's most recent message, which lands in the
-    same moderator queue as any other report.
-    Unblocking: Profile > settings gear > Blocked people.
+(e) Acting within 24 hours. Reports go to a queue inside the app for moderator
+accounts, oldest first, with anything over 24 hours flagged. A moderator can
+remove the content and ban the account.
 
-(e) ACTING ON REPORTS WITHIN 24 HOURS
-    Reports go to a moderator queue, ordered oldest first, which flags
-    anything older than 24 hours. Acting on an item removes the content and
-    can eject the account that posted it, and every action is written to an
-    append-only audit log. The queue is reachable in-app for moderator
-    accounts (More > Reports); it is not visible to ordinary users.
+2. NO ACCOUNT NEEDED TO BROWSE (5.1.1(v))
 
-=====================================================================
-2. GUIDELINE 5.1.1(v) - NO ACCOUNT NEEDED FOR NON-ACCOUNT FEATURES
-=====================================================================
+Launch the app and scroll down: "Look around" is the full film and TV
+catalogue, with search, filters and title pages. An account is asked for only
+to score, save, join a group, comment or message. "Keep browsing" goes back.
 
-Launch the app and tap nothing: it opens straight into Discover, with no
-sign-in wall. Without an account you can browse the full film and TV
-catalogue, search it, filter it, and open any title for its synopsis, cast,
-runtime, rating and where to stream it.
+3. SIGNING IN
 
-An account is required only where the feature is genuinely account based:
-rating, saving, scoring a title with a group, messaging, and your profile.
-Tapping "Sign in to rate it" on a title page is how you get there, and "Keep
-browsing" returns you to the catalogue.
+"Sign in" > agree to the rules > "Sign in with a password instead". No email
+code is needed. The account is in one group, "Movie Night", with three nights
+already revealed and a conversation holding another member's message.
 
-=====================================================================
-3. SIGNING IN TO REVIEW THE ACCOUNT FEATURES
-=====================================================================
+4. WHAT TO LOOK AT
 
-Tap "Get started", accept the terms, then "Sign in with a password instead".
-Use the credentials above; no email code is required. Existing accounts
-keep their normal landing page. New accounts set up their rubric and join
-Test Group 1 automatically before entering the main app.
+Home: the round that needs you, or the last night.
+Groups: the group's log. Tap a night for its Reveal: one combined "Mashed"
+score, who gave what, and where the group split.
+Scores stay hidden until you lock your own card. This is enforced by the
+database, not only the screen. Revealing a NEW round needs a second member's
+card, so please use the three revealed nights.
 
-The account is in one group, "Movie Night", with three rounds already scored
-and revealed, and it has a conversation containing a message from another
-member so that reporting and blocking can be demonstrated immediately.
+5. NEW SINCE 1.0
 
-=====================================================================
-4. TOKENS - EARNED BY USING THE APP, NEVER BOUGHT
-=====================================================================
+Seasons and episodes: a show's page lists them, and each can be scored.
+Drawing a night: after scoring, members draw how the film went as one line.
+Round games: two members argue a big split, the rest vote. Votes are
+anonymous, and no money, tokens or chance are involved.
+Groups that review who joins: the owner's question and each answer pass the
+same filter. Only the owner reads the answers.
+Following: nothing is shared until a person turns on "Show my followers what I
+rate" (You > Settings > Who sees your ratings). Off by default.
+Sharing a Reveal: the picture carries the group's numbers only, no names. Save
+Image asks for add-only Photos access at that moment.
 
-Home shows "Today's token is ready" and a Tokens tile; More > Tokens opens
-the balance, exactly how each token is earned, and the full history. Tokens
-are earned only by using the app: claiming one a day, rating a film (more for
-rating it with your group), and writing a take on a film (a longer take earns
-a small bonus once it has stayed up for 48 hours without being reported).
+6. TOKENS
 
-- Tokens cannot be bought, sold or transferred. There is no in-app purchase
-  of any kind.
-- Nothing involves chance. Every amount is fixed and shown on the Tokens
-  screen.
-- Takes are reviews of FILMS posted inside the app. Nothing rewards rating
-  or reviewing this app on the App Store.
-- What a take says never changes what it earns, and the take composer says
-  so to every writer.
-- There is nothing to spend tokens on yet. The screen says ways to spend them
-  are coming, and promises nothing specific.
-- A balance is private to its owner: no leaderboards and no public counts.
+You > the token count under your name. Earned only by using the app (one a
+day, scoring films, writing takes about films). They cannot be bought, sold or
+transferred, there is no in-app purchase, nothing involves chance, and nothing
+rewards App Store reviews. There is nothing to spend them on yet. Balances are
+private.
 
-=====================================================================
-5. NEW IN THIS VERSION
-=====================================================================
+7. ACCOUNT DELETION
 
-SEASONS AND EPISODES
-Open any TV show: the page lists its seasons, a season lists its episodes,
-and each one can be rated on its own or scored by a group, like a film.
-
-THE REVEAL CARD
-On a revealed round, tap Share. The card shows only the group's numbers (the
-combined score, the agree/split headline, how far apart the group was), never
-a member's name or individual score. The share sheet's Save Image puts it in
-Photos; the app asks for add-only access to Photos only at that moment.
-
-GROUPS THAT REVIEW WHO JOINS (user-generated content)
-A group owner can make a searchable group "I approve each one" and add one
-question for people who ask. The question and every answer pass the same
-blocked-term filter as comments and messages. Answers are seen only by the
-group owner, who can approve, decline, or decline and block the person; a
-blocked person cannot ask again.
-
-ROUND GAMES (user-generated content)
-Groups can play two games on their rounds. When a reveal shows a big split
-on one category, the highest and lowest scorer each make one short argument,
-and the other members who scored pick a winner. A group owner can also turn
-on "Best take": everyone writes a take and the group votes on the best one.
-Takes and arguments pass the same blocked-term filter as comments, need the
-community terms accepted, can be reported (three reports hide one pending
-review, and it appears in the moderator queue labelled "Take" or "Fight
-argument"), and are hidden from anyone who blocked the writer. Votes are
-anonymous. Wins collect as badges inside the group only; there is no public
-ranking. Nothing here involves money, tokens or chance.
-
-FOLLOWING
-Any profile has a Follow button. Following shows nothing on its own: a
-person's ratings reach their followers only if they switch on "Share my
-ratings with people who follow me" (Profile > settings gear), which is off by
-default. Group scores are never shared this way, and nobody sees anyone
-else's followers or counts.
-
-WHAT TO LOOK AT
-1. The app opens on Home: the group, recent activity, and a saved list.
-2. Tap Rate. The most recent round is revealed and shows the core of the app:
-   one combined "Mashed" score, each member's individual score, and a headline
-   naming the category the group agreed on and the one that split them.
-3. Scroll for the per-category breakdown and an explanation of the weighting.
-4. Tap any night in the group log to reopen that round's Reveal.
-
-ABOUT BLIND SCORING
-Scores stay hidden until every member locks their card. This is enforced by
-database row-level security, not by the interface. You can verify it: tap
-"Start the next round", pick a title, score it and tap Lock - your scores save
-and nobody else's become visible. Revealing a NEW round needs the group's
-second member to lock a card too, so please use the three already-revealed
-rounds to see the revealed state.
-
-ACCOUNT DELETION
-Profile > settings gear > Danger zone.
+You > Settings > Delete your account.
 
 Support: support@mashpotato.app
-Terms of Use: https://mashpotato.app/terms
-Privacy policy: https://mashpotato.app/privacy
+Privacy: https://mashpotato.app/privacy

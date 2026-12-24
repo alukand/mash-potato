@@ -1,70 +1,137 @@
-import { useId, useState } from 'react'
-import type { CSSProperties } from 'react'
+import { useState } from 'react'
 import type { GroupRubricRow } from '../lib/api'
-import { DEFAULT_WEIGHTS, RUBRIC_CATALOG } from '../lib/rubricCatalog'
-import { RubricMix } from './RubricMix'
+import { DEFAULT_WEIGHTS, RUBRIC_CATALOG, catalogCategory, weightScale } from '../lib/rubricCatalog'
+import { Action, Arrow, CloseIcon, CtaButton, IconButton, PlusIcon, Problem } from './ui'
+import { WeightRow } from './WeightBands'
 
-/** One category editor for saved presets and your contribution to a group. */
-export function RubricRowsEditor({ rows, onChange, disabled = false, reorder = true }: {
+/**
+ * The one rubric editor: your saved rubrics, a genre's, your part of a group's.
+ * How much a category counts and which ones are there are two questions, so
+ * they are two views: bands to drag, and a list to change.
+ */
+export function RubricRowsEditor({
+  rows,
+  onChange,
+  disabled = false,
+  reorder = true,
+}: {
   rows: GroupRubricRow[]
   onChange: (rows: GroupRubricRow[]) => void
   disabled?: boolean
   reorder?: boolean
 }) {
-  const [addOpen, setAddOpen] = useState(false)
-  // Two arrows on every row crowd an editor most people never reorder, so
-  // they wait behind one toggle.
-  const [reordering, setReordering] = useState(false)
-  const lockId = useId()
+  const [listing, setListing] = useState(false)
+  const [active, setActive] = useState<string | null>(null)
+  // fixed while the editor is open, so no band moves under another one's thumb
+  const [scale] = useState(() => weightScale(rows))
   const sorted = [...rows].sort((a, b) => a.sort - b.sort)
-  const enabled = rows.filter((r) => r.enabled)
-  // The last enabled category cannot be turned off. Its row says why.
-  const lockedKey = enabled.length === 1 ? enabled[0].key : null
-  const total = enabled.reduce((sum, row) => sum + row.weight, 0)
-  const addable = RUBRIC_CATALOG.filter((c) => !rows.some((r) => r.key === c.key))
-  function update(key: string, patch: Partial<GroupRubricRow>) {
-    onChange(rows.map((r) => r.key === key ? { ...r, ...patch } : r))
-  }
+  const on = sorted.filter((r) => r.enabled)
+  const total = on.reduce((sum, r) => sum + r.weight, 0)
+  const update = (key: string, patch: Partial<GroupRubricRow>) =>
+    onChange(rows.map((r) => (r.key === key ? { ...r, ...patch } : r)))
+
+  /** Swap two neighbours on the card. Rows that are off keep their place. */
   function move(index: number, delta: number) {
-    const next = [...sorted]
-    const target = index + delta
-    if (target < 0 || target >= next.length) return
-    ;[next[index], next[target]] = [next[target], next[index]]
-    onChange(next.map((r, i) => ({ ...r, sort: i })))
+    const a = on[index]
+    const b = on[index + delta]
+    if (!a || !b) return
+    onChange(sorted.map((r) => (r === a ? b : r === b ? a : r)).map((r, i) => ({ ...r, sort: i })))
   }
+
+  // Off rows keep the weight they had; the rest of the catalogue starts at its default.
+  const off = [
+    ...sorted.filter((r) => !r.enabled).map((r) => ({ key: r.key, label: r.label })),
+    ...RUBRIC_CATALOG.filter((c) => !rows.some((r) => r.key === c.key)),
+  ]
+  function add(key: string, label: string) {
+    if (rows.some((r) => r.key === key)) {
+      update(key, { enabled: true })
+      return
+    }
+    const sort = Math.max(-1, ...rows.map((r) => r.sort)) + 1
+    onChange([...sorted, { key, label, weight: DEFAULT_WEIGHTS[key] ?? 20, enabled: true, sort }])
+  }
+
+  if (!listing) {
+    return (
+      <div>
+        <p className="t-body mb-4 text-muted">Drag a band to say how much it counts. The number is its share of the card.</p>
+        <div className="bleed-x flex flex-col gap-0.5">
+          {on.map((r) => (
+            <WeightRow
+              key={r.key}
+              label={r.label}
+              weight={r.weight}
+              share={total > 0 ? Math.round((r.weight / total) * 100) : 0}
+              scale={scale}
+              active={active === r.key}
+              disabled={disabled}
+              onActive={() => setActive(r.key)}
+              onChange={(weight) => update(r.key, { weight })}
+            />
+          ))}
+        </div>
+        {total === 0 && <Problem className="bleed-x mt-0.5">Something has to count. Give one category some weight.</Problem>}
+        <Action disabled={disabled} onClick={() => setListing(true)} className="mt-2">
+          {reorder ? 'Add, remove or reorder' : 'Add or remove categories'}
+        </Action>
+      </div>
+    )
+  }
+
   return (
     <div>
-      <div className="mb-3 flex items-center justify-between gap-3">
-        <p className="text-[13px] leading-snug text-muted">Give more weight to what matters most and turn categories on or off.</p>
-        {reorder && <button type="button" aria-pressed={reordering} disabled={disabled} onClick={() => setReordering((on) => !on)} className={`min-h-11 shrink-0 rounded-full border px-4 text-[13px] font-semibold transition-colors disabled:opacity-50 ${reordering ? 'border-teal/50 bg-teal/10 text-teal' : 'border-line text-muted hover:text-text'}`}>Reorder</button>}
-      </div>
-      <RubricMix rows={rows} />
-      <div className="divide-y divide-line/50">
-        {sorted.map((row, index) => (
-          <div key={row.key} className="py-3">
-            <div className="flex items-center gap-2">
-              <label className="flex min-h-11 min-w-0 flex-1 items-center gap-2 text-[14px] font-medium">
-                <input type="checkbox" checked={row.enabled} disabled={disabled || row.key === lockedKey} aria-describedby={row.key === lockedKey ? lockId : undefined} onChange={(e) => update(row.key, { enabled: e.target.checked })} className="h-5 w-5 shrink-0 accent-teal" />
-                <span className={row.enabled ? '' : 'text-muted'}>{row.label}</span>
-              </label>
-              {reorder && reordering && ([-1, 1] as const).map((delta) => (
-                <button key={delta} type="button" disabled={disabled || (delta === -1 ? index === 0 : index === sorted.length - 1)} onClick={() => move(index, delta)} aria-label={`Move ${row.label} ${delta === -1 ? 'up' : 'down'}`} className="grid h-11 w-11 shrink-0 place-items-center rounded-full border border-line text-muted transition-colors hover:text-text disabled:opacity-30">{delta === -1 ? '↑' : '↓'}</button>
-              ))}
-            </div>
-            {row.key === lockedKey && <p id={lockId} className="text-[12px] text-muted">At least one category stays on.</p>}
-            <div className="mt-1 flex items-center justify-between gap-3 text-[12px] text-muted">
-              <span>{row.enabled ? 'Weight' : 'Off, weight kept'}</span>
-              <span className="font-mono text-gold">{row.weight}{row.enabled && total > 0 && <span className="ml-2 text-muted">{Math.round(row.weight / total * 100)}% of your rubric</span>}</span>
-            </div>
-            {row.enabled && <input type="range" min={0} max={100} step={5} value={row.weight} disabled={disabled} aria-label={`${row.label} weight`} onChange={(e) => update(row.key, { weight: Number(e.target.value) })} className="mp-slider mt-1" style={{ '--thumb': 'var(--color-gold)', '--fill': row.weight } as CSSProperties} />}
-          </div>
+      <h3 className="t-h3 mb-3 pt-3">On the card</h3>
+      <ul className="bleed-x flex flex-col gap-0.5">
+        {on.map((r, i) => (
+          <li key={r.key} className="flex min-h-14 items-center gap-1 bg-surface pl-5 pr-2">
+            <span className="t-row min-w-0 flex-1 truncate">{r.label}</span>
+            {reorder && on.length > 1 && (
+              <>
+                <IconButton label={`Move ${r.label} up`} disabled={disabled || i === 0} onClick={() => move(i, -1)}>
+                  <Arrow className="-rotate-90" />
+                </IconButton>
+                <IconButton label={`Move ${r.label} down`} disabled={disabled || i === on.length - 1} onClick={() => move(i, 1)}>
+                  <Arrow className="rotate-90" />
+                </IconButton>
+              </>
+            )}
+            {on.length > 1 ? (
+              <IconButton label={`Take ${r.label} off the card`} disabled={disabled} onClick={() => update(r.key, { enabled: false })}>
+                <CloseIcon />
+              </IconButton>
+            ) : (
+              <span className="t-small pr-3 text-muted">One has to stay</span>
+            )}
+          </li>
         ))}
-      </div>
-      {total === 0 && <p role="alert" className="mt-2 text-[13px] text-coral">Give at least one enabled category a weight above zero to save.</p>}
-      {addable.length > 0 && <>
-        <button type="button" disabled={disabled} aria-expanded={addOpen} onClick={() => setAddOpen((open) => !open)} className="mt-3 min-h-11 w-full rounded-full border border-line px-4 text-[13px] font-semibold text-teal disabled:opacity-50">{addOpen ? 'Close category list' : '+ Add categories'}</button>
-        {addOpen && <div className="mp-rise mt-2 divide-y divide-line/50">{addable.map((c) => <button key={c.key} type="button" disabled={disabled} onClick={() => onChange([...sorted, { key: c.key, label: c.label, weight: DEFAULT_WEIGHTS[c.key] ?? 20, enabled: true, sort: Math.max(-1, ...rows.map((r) => r.sort)) + 1 }])} className="flex min-h-11 w-full items-center gap-3 py-3 text-left disabled:opacity-50"><span className="flex-1"><span className="block text-[14px] font-medium">{c.label}</span><span className="text-[12px] text-muted">{c.blurb}</span></span><span className="text-[13px] text-teal">Add</span></button>)}</div>}
-      </>}
+      </ul>
+      {off.length > 0 && (
+        <>
+          <h3 className="t-h3 mb-1 mt-9">Add a category</h3>
+          <ul className="bleed-x">
+            {off.map((c) => (
+              <li key={c.key}>
+                <button
+                  type="button"
+                  disabled={disabled}
+                  onClick={() => add(c.key, c.label)}
+                  className="mp-row flex min-h-16 w-full items-center gap-4 px-5 py-2.5 text-left"
+                >
+                  <span className="min-w-0 flex-1">
+                    <span className="t-row block">{c.label}</span>
+                    <span className="t-small mt-0.5 block text-muted">{catalogCategory(c.key)?.blurb}</span>
+                  </span>
+                  <PlusIcon />
+                </button>
+              </li>
+            ))}
+          </ul>
+        </>
+      )}
+      <CtaButton bleed tone="quiet" onClick={() => setListing(false)} className="mt-4">
+        Back to the weights
+      </CtaButton>
     </div>
   )
 }

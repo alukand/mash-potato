@@ -3,9 +3,10 @@ import { addMember, fetchMembers, fetchMyFriends, searchProfiles } from '../lib/
 import type { GroupInfo, UserSearchResult } from '../lib/api'
 import { colorForUser } from '../lib/palette'
 import { Avatar } from './avatars'
-import { fieldClass } from './ui'
+import { Problem, fieldClass } from './ui'
+import { saidWhy } from '../lib/saidWhy'
 
-/** Shared by Profile and Rate. Mount with key={group.id} to isolate each roster. */
+/** Shared by You and the group's page. Mount with key={group.id} to isolate each roster. */
 export function AddGroupMembers({ group, userId, onAdded }: {
   group: GroupInfo
   userId: string
@@ -77,43 +78,83 @@ export function AddGroupMembers({ group, userId, onAdded }: {
     try {
       await addMember(group.id, person.userId)
       setMemberIds((ids) => [...(ids ?? []), person.userId])
-      setNotice(`${person.displayName} was added to ${group.name}. You are now in a group together.`)
+      setNotice(`${person.displayName} is in ${group.name} now.`)
+      // The same search again would answer "nobody new by that name".
+      setQuery('')
       onAdded()
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Could not add this person. Try again.')
+      setError(saidWhy(err, 'They could not be added. Try again.'))
     } finally {
       adding.current = false
       setBusyId(null)
     }
   }
 
-  if (group.role !== 'owner') return <p className="text-[13px] text-muted">Ask the group owner to add friends to {group.name}.</p>
-  const people = query.trim().length >= 2 ? results : suggestions
+  if (group.role !== 'owner') {
+    return <p className="t-body text-muted">Ask the group owner to add friends to {group.name}.</p>
+  }
+  const searchingFor = query.trim().length >= 2
+  const people = searchingFor ? results : suggestions
   return (
     <div className="mp-rise">
-      <p className="mb-3 text-[13px] leading-snug text-muted">
-        Add someone directly to {group.name}. They need a Mash Potato account first.
-      </p>
-      <label htmlFor={inputId} className="mb-1.5 block text-[13px] font-semibold">Search by display name</label>
-      <input id={inputId} ref={inputRef} type="search" value={query} onChange={(e) => setQuery(e.target.value)} placeholder="Enter at least 2 characters" className={fieldClass} />
-      {error && <div role="alert" className="mt-3 text-[13px] text-coral">{error} <button type="button" onClick={() => setRetry((n) => n + 1)} className="min-h-11 px-2 underline">Try again</button></div>}
-      {notice && <p role="status" className="mt-3 text-[13px] text-teal">{notice}</p>}
-      {memberIds === null || searching ? (!error && <p role="status" className="mt-3 text-[13px] text-muted">{searching ? 'Searching…' : 'Loading people…'}</p>) : (
+      <label htmlFor={inputId} className="t-h3 block">
+        Who is missing?
+      </label>
+      <p className="t-body mb-3 mt-1 text-muted">Find them by name. They need a Mash Potato account first.</p>
+      <input
+        id={inputId}
+        ref={inputRef}
+        type="search"
+        value={query}
+        onChange={(e) => {
+          setQuery(e.target.value)
+          setNotice(null)
+        }}
+        placeholder="Their name on Mash Potato"
+        className={fieldClass}
+      />
+      {error && (
+        <Problem className="mt-0.5" onRetry={() => setRetry((n) => n + 1)}>
+          {error}
+        </Problem>
+      )}
+      {notice && (
+        <p role="status" className="t-body mt-3 !font-bold">
+          {notice}
+        </p>
+      )}
+      {memberIds === null || searching ? (
+        !error && (
+          <p role="status" className="t-body mt-3 text-muted">
+            {searching ? 'Looking…' : 'Getting your friends…'}
+          </p>
+        )
+      ) : (
         <>
-          {query.trim().length < 2 && suggestions.length > 0 && <p className="mb-1 mt-4 text-[12px] font-semibold text-muted">Friends from your other groups</p>}
-          <ul className="divide-y divide-line/50">
+          {!searchingFor && hasSuggestions && <h3 className="t-row mt-5">From your other groups</h3>}
+          <ul className="mt-1">
             {people.map((person) => (
-              <li key={person.userId} className="flex items-center gap-3 py-2">
+              <li key={person.userId} className="flex min-h-16 items-center gap-3.5 py-1.5">
                 {/* Two people can share a display name: the portrait tells them apart. */}
-                <Avatar avatarKey={person.avatarKey} displayName={person.displayName} color={colorForUser(person.userId)} size={36} />
-                <span className="min-w-0 flex-1 break-words text-[14px] font-medium">{person.displayName}</span>
-                <button type="button" disabled={busyId !== null} onClick={() => void add(person)} aria-label={`Add ${person.displayName} to ${group.name}`} className="min-h-11 shrink-0 rounded-full border border-teal/40 px-4 text-[13px] font-semibold text-teal transition-colors hover:border-teal disabled:opacity-50">
-                  {busyId === person.userId ? 'Adding…' : 'Add to group'}
+                <Avatar avatarKey={person.avatarKey} displayName={person.displayName} color={colorForUser(person.userId)} size={44} />
+                <span className="t-row min-w-0 flex-1 break-words">{person.displayName}</span>
+                <button
+                  type="button"
+                  disabled={busyId !== null}
+                  onClick={() => void add(person)}
+                  aria-label={`Add ${person.displayName} to ${group.name}`}
+                  className="mp-chip shrink-0"
+                >
+                  {busyId === person.userId ? 'Adding…' : 'Add'}
                 </button>
               </li>
             ))}
           </ul>
-          {!error && query.trim().length >= 2 && people.length === 0 && <p className="mt-3 text-[13px] text-muted">No new people found. Check their display name; people already in this group are hidden.</p>}
+          {!error && searchingFor && people.length === 0 && (
+            <p className="t-body mt-3 text-muted">
+              Nobody new by that name. Anyone already in the group is left out.
+            </p>
+          )}
         </>
       )}
     </div>

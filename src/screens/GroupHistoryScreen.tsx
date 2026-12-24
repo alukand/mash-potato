@@ -1,165 +1,131 @@
 import { useEffect, useState } from 'react'
-import { fetchGroupHistory, fetchMembers, posterUrl } from '../lib/api'
+import { fetchGroupHistory, fetchMembers } from '../lib/api'
 import type { GroupHistoryNight, MemberInfo } from '../lib/api'
 import {
-  commonGround,
+  CLASH_GAP,
+  closenessWord,
   groupRecap,
   myTilt,
-  sorestSpot,
   tasteTwins,
+  whereTheyMeet,
   MIN_NIGHTS_FOR_A_CLAIM,
-  type CategoryGap,
   type PairAgreement,
   type RecapNight,
 } from '../lib/affinity'
 import { formatScore } from '../lib/scoring'
-import { scoreColor } from '../lib/scoreColor'
 import { colorForMember } from '../lib/palette'
 import { Avatar } from '../components/avatars'
+import { Film } from '../components/Film'
+import { FitTitle } from '../components/FitTitle'
+import { LoadingCards } from '../components/Moments'
 import { Sticker } from '../components/Sticker'
+import { PageHead, PosterImage, Problem } from '../components/ui'
 
 interface GroupHistoryScreenProps {
   groupId: string
   groupName: string
   userId: string
-  /** Reopen that night's Reveal back on the Rate tab. */
+  /** Reopen that night. */
   onOpenSession: (sessionId: string) => void
   onBack: () => void
 }
 
-/** One number with a label, the recap's unit of currency. */
-function Stat({ label, value, tint }: { label: string; value: string; tint?: string }) {
-  return (
-    <div className="flex-1 rounded-2xl border border-line/60 bg-surface-2/50 px-3 py-3 text-center">
-      <p className="tabular font-display text-[24px] font-semibold" style={tint ? { color: tint } : undefined}>
-        {value}
-      </p>
-      <p className="mt-0.5 font-mono text-[9px] uppercase tracking-[0.14em] text-muted">{label}</p>
-    </div>
-  )
-}
-
-/** A night, named and tappable — every claim here leads back to its Reveal. */
-function NightRow({
+/** A night worth remembering, in its own light. Every claim leads back to its Reveal. */
+function Landmark({
   label,
   night,
-  suffix,
+  nights,
+  unit,
   onOpen,
 }: {
   label: string
   night: RecapNight
-  suffix: string
-  onOpen: () => void
+  nights: GroupHistoryNight[]
+  /** What the number is. Only a Mashed is set in black. */
+  unit: 'Mashed' | 'apart'
+  onOpen: (sessionId: string) => void
 }) {
+  const poster = nights.find((n) => n.sessionId === night.sessionId)?.posterPath ?? null
   return (
-    <button
-      type="button"
-      onClick={onOpen}
-      className="flex w-full items-center justify-between gap-3 rounded-xl px-2 py-2.5 text-left transition-colors active:bg-surface-2"
-    >
-      <span className="min-w-0">
-        <span className="block font-mono text-[9px] uppercase tracking-[0.14em] text-muted">{label}</span>
-        <span className="block truncate text-[14px] font-semibold">{night.titleName}</span>
-      </span>
-      <span className="tabular shrink-0 font-mono text-[12px] text-muted">{suffix}</span>
-    </button>
+    <Film posterPath={poster}>
+      <button
+        type="button"
+        onClick={() => onOpen(night.sessionId)}
+        className="mp-poster-button flex min-h-[126px] w-full text-left active:bg-surface"
+      >
+        <PosterImage path={poster} name={night.titleName} className="h-[126px] w-[84px] shrink-0" />
+        <span className="flex min-w-0 flex-1 flex-col justify-between py-3.5 pl-4">
+          <span className="t-row">{label}</span>
+          <span className="t-h2 line-clamp-2 break-words">{night.titleName}</span>
+        </span>
+        <span className="shrink-0 self-end py-3.5 pl-3 pr-5 text-right">
+          <span className={`${unit === 'Mashed' ? 't-mash' : 't-num'} block`} style={{ fontSize: 64, lineHeight: 0.74 }}>
+            {formatScore(night.value)}
+          </span>
+          <span className="t-small mt-2.5 block font-bold">{unit}</span>
+        </span>
+      </button>
+    </Film>
   )
 }
 
-/**
- * How close two people sit, said in words rather than a bare number — "0.6
- * apart" means nothing to anyone who has not been staring at this data.
- */
-function closenessWord(meanGap: number): string {
-  if (meanGap < 0.8) return 'joined at the hip'
-  if (meanGap < 1.6) return 'usually on the same page'
-  if (meanGap < 2.6) return 'often a bit apart'
-  return 'rarely in the same room'
-}
-
-function gapLine(gap: CategoryGap): string {
-  return `${gap.label}: ${formatScore(gap.meanGap)} apart on average, over ${gap.nights} ${
-    gap.nights === 1 ? 'night' : 'nights'
-  }`
-}
-
-/**
- * Below this two people are genuinely close on a category; above it, calling
- * it agreement would be a lie. `commonGround` returns the LEAST bad category,
- * which for a real mismatch can still be five points wide — "you agree on
- * Acting, 4.7 apart" is nonsense, so the wording has to earn itself.
- */
-const AGREEMENT_GAP = 1.6
-/** Below this a "clash" is not a clash, it is rounding. */
-const CLASH_GAP = 1.5
-
-/** The twin/foil card: a name, a verdict, and the two categories behind it. */
-function PairCard({
-  heading,
+/** You and someone else at the two ends of a band as long as the gap between you. */
+function Pair({
+  verdict,
   member,
   agreement,
+  widest,
   members,
+  userId,
 }: {
-  heading: string
+  verdict: string
   member: MemberInfo
   agreement: PairAgreement
+  /** The gap that fills the page. */
+  widest: number
   members: MemberInfo[]
+  userId: string
 }) {
-  const sore = sorestSpot(agreement)
-  const common = commonGround(agreement)
+  const me = members.find((m) => m.userId === userId)
+  const gap = agreement.meanGap ?? 0
   return (
-    <div className="mp-card rounded-[22px] p-5">
-      <p className="mb-3 font-mono text-[9px] uppercase tracking-[0.16em] text-muted">{heading}</p>
-      <div className="flex items-center gap-3">
+    <div>
+      <div
+        className={`bleed-x flex items-center justify-between py-2.5 pl-5 pr-3 ${gap < CLASH_GAP ? 'bg-surface-2' : 'bg-surface'}`}
+        // never shorter than the two faces it holds
+        style={{ width: `max(156px, ${Math.round((gap / widest) * 100)}% + 40px)`, maxWidth: 'calc(100% + 40px)' }}
+      >
+        <Avatar avatarKey={me?.avatarKey} displayName={me?.displayName ?? 'You'} color={colorForMember(members, userId)} size={56} />
         <Avatar
           avatarKey={member.avatarKey}
           displayName={member.displayName}
           color={colorForMember(members, member.userId)}
-          size={44}
+          size={56}
         />
-        <div className="min-w-0">
-          <p className="truncate font-display text-[19px] font-semibold">{member.displayName}</p>
-          <p className="text-[12px] text-muted">
-            {closenessWord(agreement.meanGap ?? 0)}, {formatScore(agreement.meanGap)} apart over{' '}
-            {agreement.nights} nights
-          </p>
-        </div>
       </div>
-      {(common || sore) && (
-        <ul className="mt-4 flex flex-col gap-2 border-t border-line/50 pt-3">
-          {common && (
-            <li className="flex items-start gap-2 text-[12px] leading-snug">
-              <span aria-hidden className="mt-1.5 h-1.5 w-1.5 shrink-0 rounded-full bg-teal" />
-              <span>
-                <span className="text-muted">
-                  {common.meanGap <= AGREEMENT_GAP ? 'You agree on ' : 'Closest you get is '}
-                </span>
-                {gapLine(common)}
-              </span>
-            </li>
-          )}
-          {sore && sore.category !== common?.category && sore.meanGap >= CLASH_GAP && (
-            <li className="flex items-start gap-2 text-[12px] leading-snug">
-              <span aria-hidden className="mt-1.5 h-1.5 w-1.5 shrink-0 rounded-full bg-coral" />
-              <span>
-                <span className="text-muted">You clash on </span>
-                {gapLine(sore)}
-              </span>
-            </li>
-          )}
-        </ul>
-      )}
+      <h2 className="t-h2 mt-4 break-words">{verdict}</h2>
+      <p className="t-body mt-2">
+        {closenessWord(gap)}: {formatScore(gap)} points between you over {agreement.nights} nights. {whereTheyMeet(agreement)}
+      </p>
     </div>
   )
 }
 
+/** The viewer against the group, as a sentence. One person's number, theirs. */
+function tiltLine(mine: number, group: number): string {
+  const gap = Math.abs(mine - group)
+  if (gap < 0.05) return 'You score exactly the way the group does.'
+  return `You score ${formatScore(gap)} ${mine > group ? 'higher' : 'lower'} than the group does.`
+}
+
 /**
- * The group's whole run: the recap, the category it keeps arguing over, and
- * who the viewer actually agrees with. Everything is computed client-side from
- * the same two queries the group log already runs (`fetchGroupHistory`).
+ * The group's whole run: the numbers, the category it keeps arguing over, the
+ * nights worth remembering, and who the viewer actually agrees with. Everything
+ * is computed client-side from the same two queries the group log already runs
+ * (`fetchGroupHistory`). The nights themselves are the log's job.
  *
  * Deliberately absent: any table that ranks members. See DESIGN.md's reward
- * loop law — a sorted list of people is a leaderboard whatever it is made of.
+ * loop law: a sorted list of people is a leaderboard whatever it is made of.
  * The viewer sees their OWN tilt against the group, and nobody else's.
  */
 export function GroupHistoryScreen({
@@ -171,25 +137,22 @@ export function GroupHistoryScreen({
 }: GroupHistoryScreenProps) {
   const [nights, setNights] = useState<GroupHistoryNight[] | undefined>(undefined)
   const [members, setMembers] = useState<MemberInfo[]>([])
-  const [error, setError] = useState<string | null>(null)
+  const [failed, setFailed] = useState(false)
   const [retry, setRetry] = useState(0)
 
   useEffect(() => {
     let cancelled = false
     setNights(undefined)
-    setError(null)
+    setFailed(false)
     Promise.all([fetchGroupHistory(groupId), fetchMembers(groupId)])
       .then(([h, m]) => {
         if (cancelled) return
         setNights(h)
         setMembers(m)
       })
-      .catch((err) => {
-        if (cancelled) return
-        // nights stays undefined: a log that failed to load is not a group
-        // with too few nights, and must not be told "not enough nights yet".
-        setError(err instanceof Error ? err.message : 'Could not load the history')
-      })
+      // nights stays undefined: a log that failed to load is not a group
+      // with too few nights, and must not be told "not enough nights yet".
+      .catch(() => !cancelled && setFailed(true))
     return () => {
       cancelled = true
     }
@@ -198,205 +161,113 @@ export function GroupHistoryScreen({
   const recap = nights ? groupRecap(nights) : null
   const twins = nights ? tasteTwins(nights, userId, members.map((m) => m.userId)) : null
   const tilt = nights ? myTilt(nights, userId) : null
-  const memberById = (id: string) => members.find((m) => m.userId === id) ?? null
+  const memberById = (id: string | undefined) => members.find((m) => m.userId === id) ?? null
+  const twin = memberById(twins?.twin?.memberId)
+  const foil = memberById(twins?.foil?.memberId)
+  // The furthest of the two fills the page; a lone twin is measured against a
+  // gap people would call wide, so close still looks close.
+  const widest = Math.max(twins?.foil?.agreement.meanGap ?? 3, 0.1)
 
   return (
-    <div className="px-5 pt-safe pb-10">
-      <header className="mp-rise mb-6 flex items-center gap-3">
-        <button
-          type="button"
-          onClick={onBack}
-          className="grid h-9 w-9 shrink-0 place-items-center rounded-full border border-line/60 text-text transition-colors hover:text-teal"
-          aria-label="Back"
-        >
-          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden>
-            <path d="m15 5-7 7 7 7" />
-          </svg>
-        </button>
-        <div className="min-w-0">
-          <p className="font-mono text-[9px] uppercase tracking-[0.18em] text-muted">The story so far</p>
-          <h1 className="truncate font-display text-[22px] font-semibold leading-tight">{groupName}</h1>
-        </div>
-      </header>
+    <div className="px-5 pb-12">
+      <PageHead onBack={onBack} note={groupName}>
+        The story so far
+      </PageHead>
 
-      {error && (
-        <div
-          role="alert"
-          className="mb-4 rounded-2xl border border-coral/30 bg-coral/5 px-4 py-1 text-[13px] text-coral"
-        >
-          {error}
-          <button
-            type="button"
-            onClick={() => setRetry((n) => n + 1)}
-            className="min-h-11 px-3 underline"
-          >
-            Try again
-          </button>
-        </div>
+      {failed && (
+        <Problem className="bleed-x" onRetry={() => setRetry((n) => n + 1)}>
+          The nights could not load.
+        </Problem>
       )}
-
-      {nights === undefined && !error && (
-        <p className="px-1 font-mono text-[11px] text-muted">reading the log…</p>
-      )}
+      {nights === undefined && !failed && <LoadingCards />}
 
       {/* Below the floor there is nothing honest to say, so say that. */}
       {recap && recap.nights < MIN_NIGHTS_FOR_A_CLAIM && (
-        <div className="mp-card rounded-[22px] p-6 text-center">
-          <Sticker name="skeptical" className="mx-auto mb-3 h-24" />
-          <p className="font-display text-[19px] font-semibold">Not enough nights yet</p>
-          <p className="mt-2 text-[13px] leading-relaxed text-muted">
+        <div>
+          <Sticker name="skeptical" className="h-36" />
+          <h2 className="t-h2 mt-5">
+            {recap.nights === 0 ? 'No story yet.' : `${recap.nights} ${recap.nights === 1 ? 'night' : 'nights'} in.`}
+          </h2>
+          <p className="t-body mt-2">
             {recap.nights === 0
-              ? 'Rate something together and this fills in.'
-              : `${recap.nights} ${recap.nights === 1 ? 'night' : 'nights'} in. After ${MIN_NIGHTS_FOR_A_CLAIM}, this page can tell you who you actually agree with. Before that it would just be guessing.`}
+              ? 'Score something together and it starts here.'
+              : `After ${MIN_NIGHTS_FOR_A_CLAIM}, this page can tell you who you actually agree with. Before that it would only be guessing.`}
           </p>
         </div>
       )}
 
-      {recap && recap.nights >= MIN_NIGHTS_FOR_A_CLAIM && (
-        <div className="flex flex-col gap-6">
-          {/* ---- the run, in numbers ---- */}
-          <section className="mp-rise flex gap-2">
-            <Stat label="Nights" value={String(recap.nights)} />
-            <Stat
-              label="Average"
-              value={formatScore(recap.averageMashed)}
-              tint={recap.averageMashed !== null ? scoreColor(recap.averageMashed) : undefined}
-            />
-            {tilt && tilt.mine !== null && tilt.group !== null && (
-              <Stat
-                label="You vs group"
-                value={`${tilt.mine - tilt.group >= 0 ? '+' : '−'}${formatScore(Math.abs(tilt.mine - tilt.group))}`}
-              />
+      {recap && nights && recap.nights >= MIN_NIGHTS_FOR_A_CLAIM && (
+        <div className="mp-rise">
+          {/* ---- the run, in two lines as wide as the page ---- */}
+          <FitTitle as="p" maxHeight={112}>
+            {`${recap.nights} nights.`}
+          </FitTitle>
+          <FitTitle as="p" maxHeight={100} className="mt-3">
+            {`${formatScore(recap.averageMashed)} on average.`}
+          </FitTitle>
+          {tilt && tilt.mine !== null && tilt.group !== null && (
+            <p className="t-h3 mt-6">{tiltLine(tilt.mine, tilt.group)}</p>
+          )}
+
+          {/* ---- what this group always argues about: the dark block ---- */}
+          {recap.sorestCategory && (
+            <section className="bleed mt-10 bg-surface pb-7 pt-6">
+              <h2 className="t-h3">You always argue about</h2>
+              <FitTitle as="p" maxHeight={124} className="mt-5">
+                {`${recap.sorestCategory.label}.`}
+              </FitTitle>
+              <p className="t-body mt-5">
+                {formatScore(recap.sorestCategory.meanGap)} points between your highest score and your lowest, on an
+                average night.
+              </p>
+            </section>
+          )}
+
+          {/* ---- the nights worth remembering, each in its own light ---- */}
+          <section className="bleed-x mt-0.5 flex flex-col gap-0.5" aria-label="Nights worth remembering">
+            {recap.highest && (
+              <Landmark label="Best night" unit="Mashed" night={recap.highest} nights={nights} onOpen={onOpenSession} />
+            )}
+            {recap.lowest && recap.lowest.sessionId !== recap.highest?.sessionId && (
+              <Landmark label="Roughest night" unit="Mashed" night={recap.lowest} nights={nights} onOpen={onOpenSession} />
+            )}
+            {recap.mostDivisive && (
+              <Landmark label="Most divided" unit="apart" night={recap.mostDivisive} nights={nights} onOpen={onOpenSession} />
+            )}
+            {recap.mostUnited && recap.mostUnited.sessionId !== recap.mostDivisive?.sessionId && (
+              <Landmark label="Closest call" unit="apart" night={recap.mostUnited} nights={nights} onOpen={onOpenSession} />
             )}
           </section>
 
-          {/* ---- the nights worth remembering ---- */}
-          <section className="mp-rise mp-card rounded-[22px] p-4" style={{ animationDelay: '60ms' }}>
-            <div className="flex flex-col divide-y divide-line/40">
-              {recap.highest && (
-                <NightRow
-                  label="Best night"
-                  night={recap.highest}
-                  suffix={`${formatScore(recap.highest.value)} mashed`}
-                  onOpen={() => onOpenSession(recap.highest!.sessionId)}
-                />
-              )}
-              {recap.lowest && recap.lowest.sessionId !== recap.highest?.sessionId && (
-                <NightRow
-                  label="Roughest night"
-                  night={recap.lowest}
-                  suffix={`${formatScore(recap.lowest.value)} mashed`}
-                  onOpen={() => onOpenSession(recap.lowest!.sessionId)}
-                />
-              )}
-              {recap.mostDivisive && (
-                <NightRow
-                  label="Most divided night"
-                  night={recap.mostDivisive}
-                  suffix={`${formatScore(recap.mostDivisive.value)} apart`}
-                  onOpen={() => onOpenSession(recap.mostDivisive!.sessionId)}
-                />
-              )}
-              {recap.mostUnited && recap.mostUnited.sessionId !== recap.mostDivisive?.sessionId && (
-                <NightRow
-                  label="Closest call"
-                  night={recap.mostUnited}
-                  suffix={`${formatScore(recap.mostUnited.value)} apart`}
-                  onOpen={() => onOpenSession(recap.mostUnited!.sessionId)}
-                />
-              )}
-            </div>
-          </section>
-
-          {/* ---- what this group always argues about ---- */}
-          {recap.sorestCategory && (
-            <section
-              className="mp-rise rounded-[22px] border border-coral/25 bg-coral/5 p-5"
-              style={{ animationDelay: '120ms' }}
-            >
-              <p className="font-mono text-[9px] uppercase tracking-[0.16em] text-coral">
-                What you always argue about
-              </p>
-              <p className="mt-2 font-display text-[26px] font-semibold leading-none">
-                {recap.sorestCategory.label}
-              </p>
-              <p className="mt-2 text-[12px] leading-snug text-muted">
-                {formatScore(recap.sorestCategory.meanGap)} points between your highest and lowest
-                score, night after night, across {recap.sorestCategory.nights} rounds.
-              </p>
-            </section>
-          )}
-
           {/* ---- who you agree with ---- */}
-          {twins?.twin && memberById(twins.twin.memberId) && (
-            <section className="mp-rise" style={{ animationDelay: '180ms' }}>
-              <PairCard
-                heading="Your taste twin"
-                member={memberById(twins.twin.memberId)!}
+          <section className="flex flex-col gap-10 pt-11" aria-label="Who you agree with">
+            {twins?.twin && twin && (
+              <Pair
+                verdict={`${twin.displayName} is your taste twin.`}
+                member={twin}
                 agreement={twins.twin.agreement}
+                widest={widest}
                 members={members}
+                userId={userId}
               />
-            </section>
-          )}
-          {twins?.foil && memberById(twins.foil.memberId) && (
-            <section className="mp-rise" style={{ animationDelay: '220ms' }}>
-              <PairCard
-                heading="Your foil"
-                member={memberById(twins.foil.memberId)!}
+            )}
+            {twins?.foil && foil && (
+              <Pair
+                verdict={`${foil.displayName} is your foil.`}
+                member={foil}
                 agreement={twins.foil.agreement}
+                widest={widest}
                 members={members}
+                userId={userId}
               />
-            </section>
-          )}
-          {twins && !twins.twin && (
-            <p className="px-1 text-[12px] leading-snug text-muted">
-              Nobody has locked in alongside you for {MIN_NIGHTS_FOR_A_CLAIM} nights yet, so there is
-              no honest twin to name.
-            </p>
-          )}
-
-          {/* ---- the run itself, newest first ---- */}
-          {nights && nights.length > 0 && (
-            <section className="mp-rise" style={{ animationDelay: '260ms' }}>
-              <p className="mb-2 px-1 font-mono text-[9px] uppercase tracking-[0.16em] text-muted">
-                Every night
+            )}
+            {twins && !twins.twin && members.length > 1 && (
+              <p className="t-body">
+                Nobody has locked in beside you for {MIN_NIGHTS_FOR_A_CLAIM} nights yet, so there is no honest twin to
+                name.
               </p>
-              <ul className="overflow-hidden rounded-2xl border border-line/60">
-                {nights.map((n, i) => (
-                  <li key={n.sessionId}>
-                    <button
-                      type="button"
-                      onClick={() => onOpenSession(n.sessionId)}
-                      className={`flex w-full items-center gap-3 bg-surface-2/40 px-3 py-2.5 text-left transition-colors active:bg-surface-2 ${
-                        i > 0 ? 'border-t border-line/40' : ''
-                      }`}
-                    >
-                      {n.posterPath ? (
-                        <img
-                          src={posterUrl(n.posterPath, 'w92')}
-                          alt=""
-                          className="h-10 w-7 shrink-0 rounded-md object-cover"
-                        />
-                      ) : (
-                        <span
-                          aria-hidden
-                          className="grid h-10 w-7 shrink-0 place-items-center rounded-md bg-line font-display text-[12px] font-semibold text-bg"
-                        >
-                          {n.titleName.charAt(0)}
-                        </span>
-                      )}
-                      <span className="min-w-0 flex-1 truncate text-[13px] font-medium">
-                        {n.titleName}
-                      </span>
-                      <span className="tabular shrink-0 font-mono text-[11px] text-muted">
-                        {n.cards.filter((c) => c.locked).length} scored
-                      </span>
-                    </button>
-                  </li>
-                ))}
-              </ul>
-            </section>
-          )}
+            )}
+          </section>
         </div>
       )}
     </div>

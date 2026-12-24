@@ -1,31 +1,32 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { blockUser, decideJoinRequest, fetchPendingJoinRequests } from '../lib/api'
+import { blockUserRpc, decideJoinRequest, fetchPendingJoinRequests } from '../lib/api'
 import type { JoinRequest } from '../lib/api'
 import { colorForUser } from '../lib/palette'
 import { timeAgo } from '../lib/timeAgo'
+import { Ask } from './Ask'
 import { Avatar } from './avatars'
+import { Action, CtaButton, Problem } from './ui'
+import { saidWhy } from '../lib/saidWhy'
 
-/** "asked just now", "asked 3h ago", "asked on Oct 2". */
+/** "Asked just now", "Asked 3h ago", "Asked on Oct 2". */
 function askedWhen(iso: string): string {
   const ago = timeAgo(iso)
-  if (ago === 'now') return 'asked just now'
-  return /^\d+[mhd]$/.test(ago) ? `asked ${ago} ago` : `asked on ${ago}`
+  if (ago === 'now') return 'Asked just now'
+  return /^\d+[mhd]$/.test(ago) ? `Asked ${ago} ago` : `Asked on ${ago}`
 }
 
 /**
- * The owner's queue for a group that reviews who joins (20261002120000).
- * Renders nothing while nobody is waiting, so it costs a quiet group nothing.
+ * Who is at the door of a group that reviews who joins (20261002120000), for
+ * its owner. Renders nothing while nobody is waiting.
  * Each request shows the question as it was asked beside the answer: reading
  * that is the reason to ask one at all.
  */
 export function JoinRequests({
   groupId,
-  userId,
   onApproved,
   refreshTick,
 }: {
   groupId: string
-  userId: string
   /** Someone got in: the member list should refetch. */
   onApproved: () => void
   /** Bumped by the app on resume or a push tap: load again. */
@@ -73,12 +74,12 @@ export function JoinRequests({
     try {
       await decideJoinRequest(request.id, approve)
       // Blocking also stops them asking again (request_to_join checks it).
-      if (block) await blockUser(userId, request.userId)
+      if (block) await blockUserRpc(request.userId)
       setRequests((prev) => prev?.filter((r) => r.id !== request.id) ?? prev)
       setConfirmBlock((id) => (id === request.id ? null : id))
       if (approve) onApproved()
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Could not answer that request')
+      setError(saidWhy(err, 'That did not go through. Try again.'))
       load()
     } finally {
       setBusy((prev) => {
@@ -94,120 +95,73 @@ export function JoinRequests({
   if (!requests) {
     if (!loadFailed) return null
     return (
-      <section className="mp-rise order-[-2] mb-6">
-        <div role="alert" className="px-1 text-[13px] leading-snug text-coral">
-          Could not load join requests.
-          <button
-            type="button"
-            onClick={() => {
-              setLoadFailed(false)
-              load()
-            }}
-            className="min-h-11 px-3 underline"
-          >
-            Try again
-          </button>
-        </div>
-      </section>
+      <Problem
+        className="bleed-x mt-4"
+        onRetry={() => {
+          setLoadFailed(false)
+          load()
+        }}
+      >
+        Could not load who is asking to join.
+      </Problem>
     )
   }
   if (requests.length === 0) return null
 
   return (
-    <section className="mp-rise order-[-2] mb-6">
-      <div className="mb-2.5 flex items-baseline justify-between px-1">
-        <p className="text-[11px] font-semibold uppercase tracking-[0.2em] text-muted">
-          Asking to join
-        </p>
-        <span className="font-mono text-[10px] text-muted">{requests.length} waiting</span>
-      </div>
-      {error && (
-        <p role="alert" className="mb-2 px-1 text-[13px] leading-snug text-coral">
-          {error}
-        </p>
-      )}
-      <div className="space-y-3">
+    <section className="mp-rise pt-7">
+      <h2 className="t-h2 break-words">
+        {requests.length === 1 ? `${requests[0].displayName} wants to join` : `${requests.length} people want to join`}
+      </h2>
+      {error && <Problem className="bleed-x mt-3">{error}</Problem>}
+      <ul className="mt-4 flex flex-col gap-7">
         {requests.map((r) => (
-          <article key={r.id} className="mp-card rounded-[22px] p-4">
-            <div className="flex items-center gap-3">
-              <Avatar
-                avatarKey={r.avatarKey}
-                displayName={r.displayName}
-                color={colorForUser(r.userId)}
-                size={36}
-              />
-              <div className="min-w-0 flex-1">
-                <p className="truncate text-[14px] font-semibold">{r.displayName}</p>
-                <p className="font-mono text-[10px] text-muted">{askedWhen(r.createdAt)}</p>
+          <li key={r.id}>
+            <div className="flex gap-3.5">
+              <Avatar avatarKey={r.avatarKey} displayName={r.displayName} color={colorForUser(r.userId)} size={52} />
+              <div className="min-w-0 flex-1 self-center">
+                {requests.length > 1 && <h3 className="t-h3 break-words">{r.displayName}</h3>}
+                <p className="t-small text-muted">{askedWhen(r.createdAt)}</p>
+                {r.question && (
+                  <>
+                    <p className="t-body mt-2 break-words text-muted">{r.question}</p>
+                    <p className="t-body mt-1 whitespace-pre-line break-words !font-bold">{r.answer}</p>
+                  </>
+                )}
               </div>
             </div>
-            {r.question && (
-              <div className="mt-3 rounded-2xl bg-surface-2 px-4 py-3">
-                <p className="text-[12px] leading-snug text-muted">{r.question}</p>
-                <p className="mt-1 whitespace-pre-line break-words text-[14px] leading-snug">
-                  {r.answer}
-                </p>
-              </div>
-            )}
-            {/* Blocking cannot be taken back from this page, so it asks
-                first, in place of the row's actions. */}
+            {/* Blocking cannot be taken back from this page, so it asks first,
+                in place of the answers. */}
             {confirmBlock === r.id ? (
-              <div className="mt-3 rounded-2xl border border-coral/30 bg-coral/5 p-3.5">
-                <p className="text-[13px] leading-snug text-muted">
-                  Block {r.displayName}? They cannot ask again.
-                </p>
-                <div className="mt-3 flex gap-2">
-                  <button
-                    type="button"
-                    disabled={busy.has(r.id)}
-                    onClick={() => setConfirmBlock(null)}
-                    className="min-h-11 shrink-0 rounded-full border border-line px-4 text-[13px] font-semibold text-muted transition-colors hover:text-text disabled:opacity-60"
-                  >
-                    Keep
-                  </button>
-                  <button
-                    type="button"
-                    disabled={busy.has(r.id)}
-                    onClick={() => void decide(r, false, true)}
-                    className="min-h-11 flex-1 rounded-full bg-coral/90 px-3 text-[13px] font-bold text-bg transition-transform active:scale-[0.98] disabled:opacity-60"
-                  >
-                    {busy.has(r.id) ? 'Saving…' : 'Decline and block'}
-                  </button>
-                </div>
+              <div className="pb-4 pt-4">
+                <Ask
+                  question={`Block ${r.displayName}?`}
+                  note="This turns them down, and they cannot ask again."
+                  yes="Decline and block"
+                  no="Go back"
+                  busy={busy.has(r.id)}
+                  onYes={() => void decide(r, false, true)}
+                  onNo={() => setConfirmBlock(null)}
+                />
               </div>
             ) : (
               <>
-                <div className="mt-3 flex gap-2">
-                  <button
-                    type="button"
-                    disabled={busy.has(r.id)}
-                    onClick={() => void decide(r, true)}
-                    className="min-h-11 flex-1 rounded-full bg-teal px-4 text-[13px] font-semibold text-bg transition-transform active:scale-[0.98] disabled:opacity-60"
-                  >
-                    {busy.has(r.id) ? 'Saving…' : 'Approve'}
-                  </button>
-                  <button
-                    type="button"
-                    disabled={busy.has(r.id)}
-                    onClick={() => void decide(r, false)}
-                    className="min-h-11 flex-1 rounded-full border border-line px-4 text-[13px] font-semibold text-muted transition-colors hover:text-text disabled:opacity-60"
-                  >
+                <div className="bleed-x mt-4 flex gap-0.5">
+                  <CtaButton tone="quiet" disabled={busy.has(r.id)} onClick={() => void decide(r, true)} className="flex-[2]">
+                    {busy.has(r.id) ? 'One moment…' : 'Let them in'}
+                  </CtaButton>
+                  <CtaButton tone="quiet" disabled={busy.has(r.id)} onClick={() => void decide(r, false)} className="flex-1">
                     Decline
-                  </button>
+                  </CtaButton>
                 </div>
-                <button
-                  type="button"
-                  disabled={busy.has(r.id)}
-                  onClick={() => setConfirmBlock(r.id)}
-                  className="mt-1 min-h-11 w-full text-[12px] font-semibold text-muted transition-colors hover:text-coral disabled:opacity-60"
-                >
+                <Action icon={null} disabled={busy.has(r.id)} onClick={() => setConfirmBlock(r.id)}>
                   Decline and block {r.displayName}
-                </button>
+                </Action>
               </>
             )}
-          </article>
+          </li>
         ))}
-      </div>
+      </ul>
     </section>
   )
 }

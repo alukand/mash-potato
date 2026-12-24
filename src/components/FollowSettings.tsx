@@ -1,16 +1,25 @@
-import { useEffect, useState } from 'react'
-import { fetchMyFollowSummary, fetchMyFollowing, setShareRatings, unfollowUser } from '../lib/api'
+import { useState } from 'react'
+import type { Dispatch, SetStateAction } from 'react'
+import { fetchMyFollowing, setShareRatings, unfollowUser } from '../lib/api'
 import type { FollowSummary, FollowedPerson } from '../lib/api'
 import { colorForUser } from '../lib/palette'
 import { Avatar } from './avatars'
+import { Action, Chevron, Problem, Switch } from './ui'
 
 /**
  * Your side of follows (20261002140000): whether your solo ratings reach the
  * people who follow you (off until you say so), your own counts (nobody else
  * sees them), and who you follow.
  */
-export function FollowSettings({ onOpenUser }: { onOpenUser: (userId: string) => void }) {
-  const [summary, setSummary] = useState<FollowSummary | null>(null)
+export function FollowSettings({
+  summary,
+  onSummary,
+  onOpenUser,
+}: {
+  summary: FollowSummary
+  onSummary: Dispatch<SetStateAction<FollowSummary | null>>
+  onOpenUser: (userId: string) => void
+}) {
   const [people, setPeople] = useState<FollowedPerson[] | null>(null)
   // The list could not be read. Not the same as following nobody.
   const [listFailed, setListFailed] = useState(false)
@@ -19,23 +28,18 @@ export function FollowSettings({ onOpenUser }: { onOpenUser: (userId: string) =>
   // People with an unfollow in flight. A second tap on the same row would
   // take them off the count twice.
   const [unfollowing, setUnfollowing] = useState<ReadonlySet<string>>(() => new Set())
-  const [error, setError] = useState<string | null>(null)
+  const [failed, setFailed] = useState(false)
 
-  useEffect(() => {
-    fetchMyFollowSummary()
-      .then(setSummary)
-      .catch(() => setError('Could not load your sharing settings.'))
-  }, [])
-
-  async function toggleSharing() {
-    if (!summary || busy) return
+  async function share(next: boolean) {
+    if (busy) return
     setBusy(true)
-    setError(null)
+    setFailed(false)
     try {
-      await setShareRatings(!summary.shareRatings)
-      setSummary({ ...summary, shareRatings: !summary.shareRatings })
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Could not change sharing')
+      await setShareRatings(next)
+      // From what it is by now, not what it was when this was tapped: an unfollow may have landed.
+      onSummary((s) => s && { ...s, shareRatings: next })
+    } catch {
+      setFailed(true)
     } finally {
       setBusy(false)
     }
@@ -47,22 +51,17 @@ export function FollowSettings({ onOpenUser }: { onOpenUser: (userId: string) =>
       .then(setPeople)
       .catch(() => setListFailed(true))
   }
-  function toggleList() {
-    const next = !listOpen
-    setListOpen(next)
-    if (next && people === null) loadList()
-  }
 
   async function unfollow(person: FollowedPerson) {
     if (unfollowing.has(person.userId)) return
     setUnfollowing((ids) => new Set(ids).add(person.userId))
-    setError(null)
+    setFailed(false)
     try {
       await unfollowUser(person.userId)
       setPeople((prev) => prev?.filter((p) => p.userId !== person.userId) ?? prev)
-      setSummary((s) => s && { ...s, following: Math.max(0, s.following - 1) })
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Could not unfollow')
+      onSummary((s) => s && { ...s, following: Math.max(0, s.following - 1) })
+    } catch {
+      setFailed(true)
     } finally {
       setUnfollowing((ids) => {
         const next = new Set(ids)
@@ -72,115 +71,66 @@ export function FollowSettings({ onOpenUser }: { onOpenUser: (userId: string) =>
     }
   }
 
-  const on = summary?.shareRatings === true
   return (
-    // No heading and no top margin of its own: it is the first block under
-    // Profile's "Privacy" heading.
     <div>
-      <div className="mp-card rounded-[22px] p-4">
-        <div className="flex items-start justify-between gap-3">
-          <div className="min-w-0">
-            <p className="text-[14px] font-medium">Share my ratings with people who follow me</p>
-            <p className="mt-1 text-[12px] leading-snug text-muted">
-              Off unless you turn it on. Then your followers see what you rate on your own and
-              your score, including ratings you already made. Group rounds are never shared.
-            </p>
-          </div>
-          <button
-            type="button"
-            role="switch"
-            aria-checked={on}
-            aria-label="Share my ratings with people who follow me"
-            disabled={summary === null || busy}
-            onClick={() => void toggleSharing()}
-            // 32px to look at, 44px to hit: the ::before pads the target.
-            className={`relative mt-0.5 h-8 w-14 shrink-0 rounded-full border transition-colors before:absolute before:-inset-x-1 before:-inset-y-1.5 before:content-[''] disabled:opacity-60 ${
-              on ? 'border-teal/60 bg-teal/80' : 'border-line bg-surface-2'
-            }`}
-          >
-            <span
-              aria-hidden
-              className={`absolute top-1/2 h-6 w-6 -translate-y-1/2 rounded-full bg-text shadow transition-[left] ${
-                on ? 'left-[calc(100%-1.75rem)]' : 'left-1'
-              }`}
-            />
-          </button>
-        </div>
-
-        {summary && (
-          <div className="mt-3 border-t border-line/50 pt-3">
-            <p className="text-[12px] text-muted">
-              {summary.followers} {summary.followers === 1 ? 'follower' : 'followers'}, following{' '}
-              {summary.following}. Only you see these numbers.
-            </p>
-            {summary.following > 0 && (
-              <button
-                type="button"
-                onClick={toggleList}
-                aria-expanded={listOpen}
-                className="mt-1 min-h-11 text-[13px] font-semibold text-teal"
-              >
-                {listOpen ? 'Hide who you follow' : 'See who you follow'}
-              </button>
-            )}
-          </div>
-        )}
-
-        {listOpen && (
-          <div className="mt-1 divide-y divide-line/50">
-            {people === null ? (
-              listFailed ? (
-                <div role="alert" className="py-2 text-[13px] leading-snug text-coral">
-                  Could not load who you follow.
-                  <button type="button" onClick={loadList} className="min-h-11 px-3 underline">
-                    Try again
-                  </button>
-                </div>
-              ) : (
-                <p className="py-2 text-[13px] text-muted">Loading…</p>
-              )
-            ) : (
-              people.map((p) => (
-                <div key={p.userId} className="flex items-center gap-3 py-2.5">
-                  <button
-                    type="button"
-                    onClick={() => onOpenUser(p.userId)}
-                    className="group flex min-w-0 flex-1 items-center gap-3 text-left"
-                  >
-                    <Avatar
-                      avatarKey={p.avatarKey}
-                      displayName={p.displayName}
-                      color={colorForUser(p.userId)}
-                      size={32}
-                    />
-                    <span className="min-w-0">
-                      <span className="block truncate text-[14px] font-medium transition-colors group-hover:text-teal">
-                        {p.displayName}
-                      </span>
-                      <span className="block text-[11px] text-muted">
-                        {p.sharesRatings ? 'Shares ratings' : 'Keeps ratings private'}
-                      </span>
-                    </span>
-                  </button>
-                  <button
-                    type="button"
-                    disabled={unfollowing.has(p.userId)}
-                    onClick={() => void unfollow(p)}
-                    className="min-h-11 shrink-0 rounded-full border border-line px-3.5 text-[12px] font-semibold text-muted transition-colors hover:text-text disabled:opacity-60"
-                  >
-                    Unfollow
-                  </button>
-                </div>
-              ))
-            )}
-          </div>
-        )}
-        {error && (
-          <p role="alert" className="mt-2 text-[12px] text-coral">
-            {error}
-          </p>
-        )}
+      <div className="flex min-h-14 items-center justify-between gap-5">
+        <span className="t-row">Show my followers what I rate</span>
+        <Switch checked={summary.shareRatings} disabled={busy} onChange={(next) => void share(next)} label="Show my followers what I rate" />
       </div>
+      <p className="t-body mt-1 text-muted">
+        They see what you score on your own, and your number, including what you scored before. What you score with a
+        group is never shown.
+      </p>
+      <p className="t-body mt-4">
+        {summary.followers === 0 ? 'Nobody follows' : summary.followers === 1 ? '1 person follows' : `${summary.followers} people follow`} you
+        {summary.followers === 0 ? ' yet' : ''}, and you follow {summary.following === 0 ? 'nobody' : summary.following}. Only you see that.
+      </p>
+      {failed && <Problem className="bleed-x mt-3">That did not go through. Try again.</Problem>}
+      {summary.following > 0 && (
+        <Action
+          expanded={listOpen}
+          icon={<Chevron open={listOpen} />}
+          onClick={() => {
+            setListOpen(!listOpen)
+            if (!listOpen && people === null) loadList()
+          }}
+        >
+          Who you follow
+        </Action>
+      )}
+      {listOpen &&
+        (people === null ? (
+          listFailed ? (
+            <Problem className="bleed-x" onRetry={loadList}>
+              The list could not load.
+            </Problem>
+          ) : (
+            <p role="status" className="t-body text-muted">
+              One moment…
+            </p>
+          )
+        ) : (
+          <ul className="bleed-x">
+            {people.map((p) => (
+              <li key={p.userId} className="flex items-center pr-5">
+                <button
+                  type="button"
+                  onClick={() => onOpenUser(p.userId)}
+                  className="mp-row flex min-h-16 min-w-0 flex-1 items-center gap-3.5 py-1.5 pl-5 pr-3 text-left"
+                >
+                  <Avatar avatarKey={p.avatarKey} displayName={p.displayName} color={colorForUser(p.userId)} size={44} />
+                  <span className="min-w-0">
+                    <span className="t-row block break-words">{p.displayName}</span>
+                    <span className="t-small block text-muted">{p.sharesRatings ? 'Shows what they rate' : 'Keeps ratings private'}</span>
+                  </span>
+                </button>
+                <button type="button" disabled={unfollowing.has(p.userId)} onClick={() => void unfollow(p)} className="mp-chip shrink-0">
+                  Unfollow
+                </button>
+              </li>
+            ))}
+          </ul>
+        ))}
     </div>
   )
 }

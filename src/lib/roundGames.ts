@@ -3,6 +3,8 @@
 // and holds the copy the screens share. Every rule (who sees what, when a
 // game closes, who won) is decided server-side; nothing here recomputes it.
 
+import { timeLeft } from './nightWords'
+
 export type TakesMode = 'off' | 'blind' | 'after'
 
 /** The longest take and the longest fight argument the server accepts. */
@@ -236,16 +238,14 @@ export function fightVerdict(fight: RoundFight, nameFor: (memberId: string) => s
 }
 
 /**
- * A short, shared countdown: "14h", "25m", or "closed". "closed" is a word,
+ * A shared countdown: "14 hours", "25 minutes", or "closed". "closed" is a word,
  * not a duration: it never follows "in", so callers that write "closes in
  * {label}" branch on it first.
  */
 export function untilLabel(iso: string, now: number = Date.now()): string {
   const remaining = new Date(iso).getTime() - now
   if (!Number.isFinite(remaining) || remaining <= 0) return 'closed'
-  const hours = Math.floor(remaining / 3_600_000)
-  if (hours >= 1) return `${hours}h`
-  return `${Math.max(1, Math.floor(remaining / 60_000))}m`
+  return timeLeft(remaining)
 }
 
 /** Whether a document still has a game that can change (worth refreshing). */

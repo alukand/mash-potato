@@ -32,8 +32,13 @@ export type StackView =
   | { kind: 'createGroup' }
   | { kind: 'user'; userId: string }
   | { kind: 'playlist'; playlistId: string }
-  | { kind: 'messages' }
   | { kind: 'thread'; conversationId: string }
+  /**
+   * One film night: the blind card while it is open, the Reveal once it is not.
+   * Its own page, so every door to a night (Home, the log, the history, a
+   * title's verdicts, a push) opens the same place and Back leaves it.
+   */
+  | { kind: 'night'; groupId: string; sessionId: string }
   | { kind: 'groupHistory'; groupId: string }
   | { kind: 'moderation' }
   /** Your tokens: balance, today's token, how to earn, history. Private. */
@@ -62,6 +67,7 @@ export function stackKey(v: StackView): string {
   if (v.kind === 'playlist') return `playlist:${v.playlistId}`
   if (v.kind === 'thread') return `thread:${v.conversationId}`
   if (v.kind === 'groupHistory') return `groupHistory:${v.groupId}`
+  if (v.kind === 'night') return `night:${v.sessionId}`
   return v.kind
 }
 
@@ -74,6 +80,7 @@ const TAB_PATHS: Record<TabId, string> = {
   home: '/',
   discover: '/discover',
   rate: '/rate',
+  messages: '/messages',
   profile: '/profile',
 }
 
@@ -81,6 +88,7 @@ const PATH_TABS: Record<string, TabId> = {
   '': 'home',
   discover: 'discover',
   rate: 'rate',
+  messages: 'messages',
   profile: 'profile',
 }
 
@@ -89,14 +97,14 @@ const PATH_TABS: Record<string, TabId> = {
  *
  * On a fresh link there is no history to pop back to, so closing the view has
  * to land somewhere. Home is the neutral answer for most; a group's history
- * belongs under Rate, which is the group hub the screen already returns to
- * when you open one of its nights.
+ * and its nights belong under Groups (the tab whose id is still 'rate').
  */
 function baseTabFor(view: StackView): TabId {
-  if (view.kind === 'groupHistory') return 'rate'
-  // The moderation queue is reached from Profile's settings cluster, so that
-  // is where closing it belongs.
-  if (view.kind === 'moderation') return 'profile'
+  if (view.kind === 'groupHistory' || view.kind === 'night') return 'rate'
+  // The inbox is a tab, so it is what sits beneath a thread.
+  if (view.kind === 'thread') return 'messages'
+  // Both doors are on You.
+  if (view.kind === 'moderation' || view.kind === 'rewards') return 'profile'
   return 'home'
 }
 
@@ -129,8 +137,8 @@ export function stateToPath(tab: TabId, stack: StackView[]): string {
       return `/list/${encodeURIComponent(top.playlistId)}`
     case 'groupHistory':
       return `/group/${encodeURIComponent(top.groupId)}/history`
-    case 'messages':
-      return '/messages'
+    case 'night':
+      return `/group/${encodeURIComponent(top.groupId)}/night/${encodeURIComponent(top.sessionId)}`
     case 'thread':
       return `/messages/${encodeURIComponent(top.conversationId)}`
     case 'createGroup':
@@ -191,26 +199,20 @@ export function pathToState(pathname: string): AppLocation {
     if (head === 'group' && second && third === 'history') {
       return { kind: 'groupHistory', groupId: second }
     }
+    if (head === 'group' && second && third === 'night' && parts[3] && parts.length === 4) {
+      return { kind: 'night', groupId: second, sessionId: parts[3] }
+    }
     if (head === 'new-group' && parts.length === 1) return { kind: 'createGroup' }
     // Reachable by anyone who types it; the screen and the server both refuse
     // a non-moderator, so the route needs no gate of its own.
     if (head === 'moderation' && parts.length === 1) return { kind: 'moderation' }
     // Your own tokens only; signed out it is just a path that needs sign-in.
     if (head === 'rewards' && parts.length === 1) return { kind: 'rewards' }
-    if (head === 'messages') {
-      if (parts.length === 1) return { kind: 'messages' }
-      if (second) return { kind: 'thread', conversationId: second }
-    }
+    if (head === 'messages' && second) return { kind: 'thread', conversationId: second }
     return null
   })()
 
   if (!view) return HOME
 
-  // A thread keeps the inbox beneath it, so Back walks out to the message
-  // centre rather than dumping you on Home — the same two-entry shape the
-  // push handler builds for a message tap.
-  const stack: StackView[] =
-    view.kind === 'thread' ? [{ kind: 'messages' }, view] : [view]
-
-  return { tab: baseTabFor(view), stack }
+  return { tab: baseTabFor(view), stack: [view] }
 }

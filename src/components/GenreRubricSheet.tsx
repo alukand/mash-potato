@@ -4,8 +4,9 @@ import type { GroupRubricRow } from '../lib/api'
 import { genreDef, standardRowsFor } from '../lib/genres'
 import type { GenreKey } from '../lib/genres'
 import { RubricRowsEditor } from './RubricRowsEditor'
-import { Sheet } from './Sheet'
-import { CtaButton } from './ui'
+import { Sheet, SheetHead } from './Sheet'
+import { CtaButton, Problem } from './ui'
+import { saidWhy } from '../lib/saidWhy'
 
 // Your own rubric for one genre, in the one rubric editor. It starts from
 // the genre's standard (your mode's card plus what the genre adds), is used
@@ -56,7 +57,7 @@ export function GenreRubricSheet({
       await saveMyGenreRubric(userId, genre, next)
       onSaved(next)
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Could not save your rubric.')
+      setError(saidWhy(err, 'Your rubric did not save. Try again.'))
       setBusy(false)
     }
   }
@@ -72,38 +73,25 @@ export function GenreRubricSheet({
 
   return (
     <Sheet label={`Your ${g.label} rubric`} onClose={onClose} beforeClose={beforeClose}>
-      <div className="flex items-start justify-between gap-3">
-        <div className="min-w-0">
-          <h2 className="font-display text-[20px] font-semibold leading-tight">Your {g.label} rubric</h2>
-          <p className="mt-1 text-[13px] leading-snug text-muted">
-            Used for every {g.label} title you rate, alone and in all your groups.
-            {g.change ? ` The standard ${g.change}.` : ' The standard is your usual rubric.'}
-          </p>
-          {note && <p className="mt-1.5 text-[12px] leading-snug text-gold">{note}</p>}
-        </div>
-        <button
-          type="button"
-          data-sheet-close
-          aria-label="Close"
-          className="grid h-11 w-11 shrink-0 place-items-center rounded-full border border-line text-muted transition-colors hover:text-text active:bg-surface-2"
-        >
-          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" aria-hidden>
-            <path d="M6 6l12 12M18 6 6 18" />
-          </svg>
-        </button>
-      </div>
+      <SheetHead
+        note={
+          <>
+            For every {g.label} title you rate, alone and in all your groups.{' '}
+            {g.change ? `The standard ${g.change}.` : 'The standard is your usual rubric.'}
+            {note && <span className="mt-1.5 block text-text">{note}</span>}
+          </>
+        }
+      >
+        Your {g.label} card
+      </SheetHead>
 
       {confirmClose && (
-        <div role="group" aria-labelledby={`${ids}-close`} className="mp-rise mt-3 text-[13px]">
-          <p id={`${ids}-close`}>Discard your changes?</p>
-          <div className="mt-2 flex flex-wrap gap-2">
-            <button
-              ref={keepEditing}
-              type="button"
-              autoFocus
-              onClick={() => setConfirmClose(false)}
-              className="min-h-11 px-3 text-teal"
-            >
+        <div role="group" aria-labelledby={`${ids}-close`} className="mp-rise mb-7">
+          <p id={`${ids}-close`} className="t-h3 mb-3">
+            Discard your changes?
+          </p>
+          <div className="bleed-x flex gap-0.5">
+            <button ref={keepEditing} type="button" autoFocus onClick={() => setConfirmClose(false)} data-tone="quiet" className="mp-btn">
               Keep editing
             </button>
             <button
@@ -113,7 +101,8 @@ export function GenreRubricSheet({
               onClick={() => {
                 discarding.current = true
               }}
-              className="min-h-11 px-3 text-coral"
+              data-tone="danger"
+              className="mp-btn"
             >
               Discard
             </button>
@@ -121,40 +110,25 @@ export function GenreRubricSheet({
         </div>
       )}
 
-      <div className="mt-4">
-        <RubricRowsEditor rows={rows} onChange={setRows} disabled={busy} />
-      </div>
+      <RubricRowsEditor rows={rows} onChange={setRows} disabled={busy} />
 
-      {error && (
-        <p role="alert" className="mt-3 text-[13px] leading-snug text-coral">
-          {error}
-        </p>
-      )}
+      {error && <Problem className="bleed-x mt-3">{error}</Problem>}
       {standard === 'asking' ? (
-        <div role="group" aria-labelledby={`${ids}-standard`} className="mp-rise mt-4 text-[13px]">
-          <p id={`${ids}-standard`}>Go back to the standard? Your {g.label} weights are removed.</p>
-          <div className="mt-2 flex flex-wrap gap-2">
-            <button
-              type="button"
-              autoFocus
-              disabled={busy}
-              onClick={() => setStandard('kept')}
-              className="min-h-11 px-3 text-muted"
-            >
+        <div role="group" aria-labelledby={`${ids}-standard`} className="mp-rise mt-6">
+          <p id={`${ids}-standard`} className="t-h3 mb-3">
+            Go back to the standard? Your {g.label} weights go.
+          </p>
+          <div className="bleed-x flex gap-0.5">
+            <button type="button" autoFocus disabled={busy} onClick={() => setStandard('kept')} data-tone="quiet" className="mp-btn">
               Keep mine
             </button>
-            <button
-              type="button"
-              disabled={busy}
-              onClick={() => void save(null)}
-              className="min-h-11 px-3 text-coral"
-            >
+            <CtaButton tone="danger" disabled={busy} onClick={() => void save(null)}>
               {busy ? 'Saving…' : 'Use the standard'}
-            </button>
+            </CtaButton>
           </div>
         </div>
       ) : (
-        <div className="mt-4 flex flex-wrap items-center gap-2">
+        <div className="bleed-x mt-5 flex gap-0.5">
           {/* Only a rubric of your own can go back to the standard. */}
           {initial !== null && (
             <button
@@ -162,17 +136,14 @@ export function GenreRubricSheet({
               autoFocus={standard === 'kept'}
               disabled={busy}
               onClick={() => setStandard('asking')}
-              className="min-h-11 flex-1 rounded-full border border-line px-4 text-[13px] font-semibold text-muted transition-colors hover:text-text active:bg-surface-2 disabled:opacity-60"
+              data-tone="quiet"
+              className="mp-btn"
             >
               Use the standard
             </button>
           )}
-          <CtaButton
-            onClick={() => void save(rows)}
-            disabled={busy || !valid || !dirty}
-            className="min-h-11 flex-1 px-4 text-[13px]"
-          >
-            {busy ? 'Saving…' : `Save my ${g.label} rubric`}
+          <CtaButton onClick={() => void save(rows)} disabled={busy || !valid || !dirty}>
+            {busy ? 'Saving…' : `Save my ${g.label} card`}
           </CtaButton>
         </div>
       )}

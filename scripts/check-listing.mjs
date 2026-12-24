@@ -35,12 +35,12 @@ const FIELDS = [
   { name: 'Promotional Text', heading: '## 3. Promotional Text', limit: 170 },
   { name: 'Keywords', heading: '## 4. Keywords', limit: 100 },
   { name: 'Description', heading: '## 5. Description', limit: 4000 },
-  { name: 'Review Notes', heading: '## 8. App Review Information', limit: 4000 },
+  { name: 'Review Notes', file: 'review-notes.txt', limit: 4000 },
 ]
 
 let bad = 0
 for (const f of FIELDS) {
-  const text = block(f.heading)
+  const text = f.file ? readFileSync(f.file, 'utf8').replaceAll('\r\n', '\n') : block(f.heading)
   if (text === null) {
     console.log(`MISSING  ${f.name} — no fenced block after "${f.heading}"`)
     bad++

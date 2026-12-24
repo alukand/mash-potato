@@ -105,7 +105,7 @@ until version 2.
 
 ## 8. App Review Information → Notes
 
-Paste `review-notes.txt` (repo root). 1771 / 4000.
+Paste `review-notes.txt` (repo root). 3705 / 4000.
 
 **Why it does not tell the reviewer to reveal a round themselves.** The quorum
 is `least(2, greatest(eligible, 1))`. When the demo group had one member, a

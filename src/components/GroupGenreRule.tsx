@@ -3,17 +3,22 @@ import { setGroupGenreRule } from '../lib/api'
 import type { GroupInfo } from '../lib/api'
 import { genreOrderText } from '../lib/genres'
 import type { GenreRule } from '../lib/genres'
+import { ChoiceBands } from './ChoiceBands'
+import { Problem } from './ui'
+import { saidWhy } from '../lib/saidWhy'
 
 // Which genre picks a round's rubric in this group: TMDB's first-listed
 // genre, or our order. The owner changes it; everyone reads it. A round keeps
-// the genre it started with. Mounted with a per-group key.
+// the genre it started with.
 export function GroupGenreRule({
   group,
   isOwner,
+  owner,
   onChanged,
 }: {
   group: GroupInfo
   isOwner: boolean
+  owner: string
   onChanged: () => Promise<void>
 }) {
   const [rule, setRule] = useState<GenreRule>(group.genreRule)
@@ -30,7 +35,7 @@ export function GroupGenreRule({
       await setGroupGenreRule(group.id, next)
     } catch (err) {
       setRule(prev)
-      setError(err instanceof Error ? err.message : 'Could not change that.')
+      setError(saidWhy(err, 'That did not change. Try again.'))
       setBusy(false)
       return
     }
@@ -47,49 +52,36 @@ export function GroupGenreRule({
   }
 
   return (
-    <div className="mt-4 border-t border-line/50 pt-4">
-      <p className="text-[13px] font-semibold">Which genre a round is scored as</p>
-      <p className="mt-1 text-[12px] leading-snug text-muted">
+    <div className="pt-7">
+      <h3 className="t-h3">When a film has two genres</h3>
+      <p className="t-body mt-1 text-muted">
         {group.tasteMode === 'casual'
-          ? 'Every genre has its own standard card (a horror night adds Fear Factor).'
-          : 'Every genre has its own rubric, and each member can make their own for it.'}{' '}
-        Most titles have more than one genre.
+          ? 'Every genre has its own card (a horror night adds Fear Factor), and most films have more than one genre.'
+          : 'Every genre has its own rubric, and you can each make your own for it. Most films have more than one genre.'}
       </p>
-      {isOwner && (
-        <div role="radiogroup" aria-label="Which genre a round is scored as" className="mt-2.5 flex gap-2">
-          {(['first', 'order'] as const).map((value) => (
-            <button
-              key={value}
-              type="button"
-              role="radio"
-              aria-checked={rule === value}
-              disabled={busy}
-              onClick={() => void change(value)}
-              className={`min-h-11 flex-1 rounded-full border px-3 text-[13px] font-semibold transition-colors disabled:opacity-60 ${
-                rule === value ? 'border-teal/50 bg-teal/10 text-teal' : 'border-line text-muted hover:text-text active:bg-surface-2'
-              }`}
-            >
-              {value === 'first' ? "The title's main genre" : 'Our fixed order'}
-            </button>
-          ))}
-        </div>
-      )}
-      {/* A member cannot change this, so the choice is one sentence, not a
-          control that looks switched off. */}
-      <p className="mt-2 text-[12px] leading-snug text-muted">
-        {isOwner
-          ? rule === 'order'
-            ? `Our order: ${genreOrderText()}.`
-            : 'The main genre is the first one listed for a title.'
-          : rule === 'order'
-            ? `This group scores a round by our fixed order: ${genreOrderText()}. The group owner sets this.`
-            : "This group scores a round as the title's main genre. The group owner sets this."}
-      </p>
-      {error && (
-        <p role="alert" className="mt-2 text-[13px] leading-snug text-coral">
-          {error}
+      {isOwner ? (
+        <ChoiceBands
+          label="Which genre a round is scored as"
+          value={rule}
+          disabled={busy}
+          onChange={(next) => void change(next)}
+          className="mt-3"
+          options={[
+            { value: 'first', name: 'Go by its main genre', note: 'The first one TMDB lists for it.' },
+            { value: 'order', name: 'Go by our fixed order', note: `${genreOrderText()}.` },
+          ]}
+        />
+      ) : (
+        // A member cannot change this, so it is one sentence, not a control
+        // that looks switched off.
+        <p className="t-body mt-3">
+          {rule === 'order'
+            ? `Here a round goes by our fixed order: ${genreOrderText()}.`
+            : "Here a round goes by the film's main genre."}{' '}
+          {owner} sets this.
         </p>
       )}
+      {error && <Problem className="bleed-x mt-0.5">{error}</Problem>}
     </div>
   )
 }

@@ -1,26 +1,22 @@
-import { useEffect, useId, useState } from 'react'
+import { useEffect, useState } from 'react'
 import { claimToday, takeUnshownEarnings, useRewards } from '../lib/rewardsStore'
 import type { TokensEarnedDetail } from '../lib/rewardsStore'
 import { tokenCount } from '../lib/rewards'
+import { CtaButton, Problem } from './ui'
 
-// Tokens' small pieces: the coin, the "+N tokens" moment, and Home's daily
-// token. The balance is private (DESIGN.md "Reward loop law"): it appears
+// Tokens' small pieces: the token itself, the "+3 tokens" moment, and Home's
+// daily one. The balance is private (DESIGN.md "Reward loop law"): it appears
 // only to its owner, never beside anyone else's name.
 
-/** The token glyph: a gold coin. Unique gradient ids, so many can share a page. */
+/** A token is a small potato, in whatever colour the words beside it are. */
 export function TokenCoin({ size = 20 }: { size?: number }) {
-  const id = useId()
   return (
     <svg width={size} height={size} viewBox="0 0 24 24" aria-hidden className="shrink-0">
-      <defs>
-        <linearGradient id={`${id}-coin`} x1="5" y1="3" x2="19" y2="21" gradientUnits="userSpaceOnUse">
-          <stop stopColor="#F6D98E" />
-          <stop offset="1" stopColor="#D9A23C" />
-        </linearGradient>
-      </defs>
-      <circle cx="12" cy="12" r="10" fill={`url(#${id}-coin)`} />
-      <circle cx="12" cy="12" r="6.6" fill="none" stroke="#8A5A1C" strokeOpacity="0.45" strokeWidth="1.4" />
-      <path d="M9.6 9.2c.8-.9 3.9-.9 4.8 0" fill="none" stroke="#FFF3CF" strokeOpacity="0.8" strokeWidth="1.2" strokeLinecap="round" />
+      <path
+        fill="currentColor"
+        fillRule="evenodd"
+        d="M14.8 1.7c4.7.6 7.8 4.7 7.3 9.6-.6 5.8-5 11-10.8 11-5.2 0-9.3-3.5-9.3-8.4C2 7.8 8.2.9 14.8 1.7Zm-6 7.2a1.5 1.5 0 1 0 0 3 1.5 1.5 0 0 0 0-3Zm6.7-2.4a1.2 1.2 0 1 0 0 2.4 1.2 1.2 0 0 0 0-2.4Zm-1.7 7.7a1.6 1.6 0 1 0 0 3.2 1.6 1.6 0 0 0 0-3.2Z"
+      />
     </svg>
   )
 }
@@ -51,19 +47,16 @@ export function TokenToast() {
   }, [])
 
   return (
-    <div
-      role="status"
-      aria-live="polite"
-      className="pointer-events-none fixed inset-x-0 top-0 z-50 flex justify-center px-5 pt-[calc(env(safe-area-inset-top)+12px)]"
-    >
+    <div role="status" aria-live="polite" className="pointer-events-none fixed inset-x-0 top-0 z-50 mx-auto max-w-[480px]">
       {shown && (
         <div
           key={shown.key}
-          className="mp-rise flex max-w-[440px] items-center gap-2.5 rounded-full border border-gold/30 bg-surface/95 py-2 pl-2.5 pr-4 shadow-[0_18px_40px_-18px_rgba(0,0,0,0.9)] backdrop-blur"
+          className="mp-rise mp-up flex items-center gap-3 px-5 pb-3.5"
+          style={{ paddingTop: 'calc(env(safe-area-inset-top) + 14px)' }}
         >
-          <TokenCoin size={22} />
-          <span className="tabular shrink-0 text-[14px] font-bold text-gold">{tokenCount(shown.total, true)}</span>
-          <span className="min-w-0 truncate text-[13px] text-muted">{shown.label}</span>
+          <TokenCoin size={24} />
+          <span className="t-row shrink-0">{tokenCount(shown.total, true)}</span>
+          <span className="t-body min-w-0 truncate">{shown.label}</span>
         </div>
       )}
     </div>
@@ -74,40 +67,31 @@ export function TokenToast() {
 export function DailyTokenStrip({ userId }: { userId: string }) {
   const rewards = useRewards(userId)
   const [busy, setBusy] = useState(false)
-  const [error, setError] = useState<string | null>(null)
+  const [failed, setFailed] = useState(false)
   if (!rewards?.enabled || rewards.claimedToday) return null
-  const amount = rewards.rules.daily_claim?.tokens ?? 1
 
   async function claim() {
     setBusy(true)
-    setError(null)
+    setFailed(false)
     try {
       await claimToday(userId)
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Could not claim it')
+    } catch {
+      setFailed(true)
     } finally {
       setBusy(false)
     }
   }
 
   return (
-    <section className="mp-rise rounded-2xl border border-gold/25 bg-gold/[0.07] px-4 py-3">
-      <div className="flex items-center gap-3">
+    <section className="mp-rise bleed-x">
+      <div className="flex min-h-[72px] items-center gap-4 bg-surface py-3 pl-5 pr-3">
         <TokenCoin size={30} />
-        <div className="min-w-0 flex-1">
-          <p className="text-[14px] font-semibold">Today’s token is ready</p>
-          <p className="text-[12px] leading-snug text-muted">There’s a new one every day.</p>
-        </div>
-        <button
-          type="button"
-          onClick={() => void claim()}
-          disabled={busy}
-          className="mp-cta min-h-11 shrink-0 rounded-full bg-gold px-4 text-[13px] font-bold text-bg disabled:opacity-60"
-        >
-          {busy ? 'Claiming…' : `Claim +${amount}`}
-        </button>
+        <p className="t-row min-w-0 flex-1">Today's token is ready</p>
+        <CtaButton size="sm" onClick={() => void claim()} disabled={busy}>
+          {busy ? 'One moment…' : 'Claim it'}
+        </CtaButton>
       </div>
-      {error && <p className="mt-2 text-[12px] text-coral">{error}</p>}
+      {failed && <Problem>That did not go through. Try again.</Problem>}
     </section>
   )
 }

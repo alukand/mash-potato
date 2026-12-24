@@ -34,7 +34,9 @@ is closed, tapping a push notification, Save Image.
 ## Release versions (2026-09-08)
 
 The next iOS release is **1.1.0**, set as `MARKETING_VERSION` in both Debug and
-Release in `ios/App/App.xcodeproj/project.pbxproj`. `Info.plist` reads that value
+Release in `ios/App/App.xcodeproj/project.pbxproj`. On branch `redesign-1.2` it is
+**1.2.0** (2026-12-24), so a build of the redesign is never taken for a 1.1.0 one
+such as build 46. `Info.plist` reads that value
 through `CFBundleShortVersionString`. Codemagic separately sets the build number
 (`CFBundleVersion`) from `BUILD_NUMBER`; increasing that number does not increase
 the app's release version.

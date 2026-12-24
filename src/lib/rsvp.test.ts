@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { participation, formatWindow, RSVP_WINDOW_MS } from './rsvp'
+import { participation, RSVP_WINDOW_MS } from './rsvp'
 
 const T0 = '2026-07-11T12:00:00Z'
 const at = (offsetMs: number) => new Date(new Date(T0).getTime() + offsetMs)
@@ -57,13 +57,5 @@ describe('participation', () => {
       now: at(RSVP_WINDOW_MS * 2),
     })
     expect(p.status.get('ben')).toBe('in')
-  })
-})
-
-describe('formatWindow', () => {
-  it('formats hours, minutes, and closed', () => {
-    expect(formatWindow(23.5 * 3_600_000)).toBe('23h')
-    expect(formatWindow(40 * 60_000)).toBe('40m')
-    expect(formatWindow(0)).toBe('closed')
   })
 })

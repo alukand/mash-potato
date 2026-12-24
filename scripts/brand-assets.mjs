@@ -18,7 +18,8 @@
 // Run it after changing any drawing, then commit what it writes:
 //
 //   npm i --no-save sharp
-//   node scripts/brand-assets.mjs
+//   node scripts/brand-assets.mjs           everything
+//   node scripts/brand-assets.mjs launch    only the launch images
 //
 // sharp is deliberately not a dependency: this runs when the art changes,
 // not on every install or build. web/og.png is not written here, because it
@@ -44,10 +45,14 @@ const ICON = at('assets', 'icon', 'mash-potato-icon.svg')
 const BODY = at('brand', 'mascot.webp')
 const SHEET = at('brand', 'mascot-stickers.webp')
 
-const BG = '#15121b' // --color-bg, the app's background (also the icon's tile)
+const BG = '#15121b' // the icon's tile
+const HOUSE = '#00424a' // --color-bg in src/index.css: the app before there is a film
+
+const onlyLaunch = process.argv[2] === 'launch'
 
 let written = 0
 async function save(rel, buffer) {
+  if (onlyLaunch && !/splash/i.test(rel)) return
   const file = at(...rel.split('/'))
   await mkdir(path.dirname(file), { recursive: true })
   await writeFile(file, buffer)
@@ -229,22 +234,11 @@ async function cutout() {
 
 const mascotAt = (cut, width) => sharp(cut).resize({ width, kernel: 'lanczos3' })
 
-/** The dark launch screen: the app's background, a warm glow, the mascot centred. */
+/** The launch screen: the house teal, flat, with the mascot in the middle. */
 async function splash(cut, width, height, mascotWidth) {
-  const glowR = Math.round(Math.max(width, height) * 0.42)
-  const glow = Buffer.from(
-    `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}">
-      <defs><radialGradient id="g" cx="${width / 2}" cy="${height / 2}" r="${glowR}" gradientUnits="userSpaceOnUse">
-        <stop offset="0" stop-color="#e7b24e" stop-opacity="0.16"/>
-        <stop offset="0.55" stop-color="#e7b24e" stop-opacity="0.05"/>
-        <stop offset="1" stop-color="#e7b24e" stop-opacity="0"/>
-      </radialGradient></defs>
-      <circle cx="${width / 2}" cy="${height / 2}" r="${glowR}" fill="url(#g)"/>
-    </svg>`,
-  )
   const mascot = await mascotAt(cut, mascotWidth).png().toBuffer()
-  return sharp({ create: { width, height, channels: 3, background: BG } })
-    .composite([{ input: glow }, { input: mascot, gravity: 'centre' }])
+  return sharp({ create: { width, height, channels: 3, background: HOUSE } })
+    .composite([{ input: mascot, gravity: 'centre' }])
     .png()
     .toBuffer()
 }
@@ -379,8 +373,7 @@ async function stickers() {
 const cut = await cutout()
 const webp = (img) => img.webp({ quality: 90, alphaQuality: 100, effort: 6 }).toBuffer()
 
-// The app UI (bundled by Vite: src/components/Logo.tsx, Mascot.tsx, and the
-// share card).
+// The app UI (bundled by Vite: src/components/Mascot.tsx and the share card).
 await save('src/assets/brand/mascot.webp', await webp(mascotAt(cut, 600)))
 
 // iOS: the App Store / home-screen icon (opaque and square: iOS rounds it) and
@@ -456,4 +449,4 @@ for (const { name, image } of await stickers()) {
 }
 
 console.log(`Wrote ${written} files.`)
-console.log('Now regenerate web/og.png from web/og.html (the command is in that file).')
+if (!onlyLaunch) console.log('Now regenerate web/og.png from web/og.html (the command is in that file).')

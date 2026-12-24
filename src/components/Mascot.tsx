@@ -1,9 +1,8 @@
 import mascot from '../assets/brand/mascot.webp'
 
-// The Mash Potato mascot, whole: an angry potato, pointing. This is the
-// mascot as illustration, for the moments with room for a character (the
-// launch splash, the first thing a signed-out visitor sees, the empty Home
-// card). <Logo> is the same drawing as the labelled mark.
+// The Mash Potato mascot, whole: an angry potato, pointing. For the moments
+// with room for a character (DESIGN.md, "The mascot"): the launch splash, the
+// first thing a signed-out visitor sees, a sealed night, the foot of a Reveal.
 //
 // Decorative, so screen readers skip it: wherever it appears, the words beside
 // it carry the meaning. `flip` turns it to point left, at whatever sits to its

@@ -20,10 +20,12 @@ import {
 } from '../lib/roundGames'
 import type { FightSide, RoundFight, RoundGames as Games, RoundTake, RoundTakes, TakesMode } from '../lib/roundGames'
 import { colorForMember } from '../lib/palette'
-import { scoreColor } from '../lib/scoreColor'
+import { Ask } from './Ask'
 import { Avatar } from './avatars'
-import { CtaButton, fieldClass } from './ui'
+import { Film } from './Film'
+import { Action, CheckIcon, Chip, CtaButton, Problem, SectionTitle, fieldClass } from './ui'
 import { HouseRulesSheet } from './HouseRulesSheet'
+import { saidWhy } from '../lib/saidWhy'
 
 // The round's games, on its Reveal (20261003120000): the fight over the
 // biggest split, then the best take. What shows is what round_game_state
@@ -32,6 +34,8 @@ import { HouseRulesSheet } from './HouseRulesSheet'
 
 interface RoundGamesProps {
   sessionId: string
+  /** The night's film: the fight is a dark block in its colour. */
+  posterPath: string | null
   members: MemberInfo[]
   userId: string
   /** Bumps whenever the panel reloads, so a realtime ping refreshes the games. */
@@ -40,17 +44,7 @@ interface RoundGamesProps {
   onSettled?: () => void
 }
 
-/** Server messages are lowercase phrases; show them as sentences. */
-const sentence = (message: string) => {
-  const m = message.trim()
-  if (m === '') return m
-  return m.charAt(0).toUpperCase() + m.slice(1) + (/[.!?]$/.test(m) ? '' : '.')
-}
-
-const errorText = (err: unknown, fallback: string) =>
-  sentence(err instanceof Error ? err.message : fallback)
-
-export function RoundGames({ sessionId, members, userId, refreshKey, onSettled }: RoundGamesProps) {
+export function RoundGames({ sessionId, posterPath, members, userId, refreshKey, onSettled }: RoundGamesProps) {
   const [games, setGames] = useState<Games | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [now, setNow] = useState(() => Date.now())
@@ -72,7 +66,7 @@ export function RoundGames({ sessionId, members, userId, refreshKey, onSettled }
       if (wasInPlay.current === true && !inPlay) settledRef.current?.()
       wasInPlay.current = inPlay
     } catch (err) {
-      setError(errorText(err, 'The games could not load'))
+      setError(saidWhy(err, 'The games could not load.'))
     }
   }, [sessionId])
 
@@ -113,19 +107,16 @@ export function RoundGames({ sessionId, members, userId, refreshKey, onSettled }
 
   if (error && !games) {
     return (
-      <p role="alert" className="mt-6 px-1 text-[13px] leading-snug text-coral">
-        {error}{' '}
-        <button type="button" onClick={() => void load()} className="font-semibold underline">
-          Try again
-        </button>
-      </p>
+      <Problem className="bleed-x mt-6" onRetry={() => void load()}>
+        {error}
+      </Problem>
     )
   }
   if (!games || games.sealed) return null
-  // Blind takes are written before the reveal, so a round nobody wrote for
-  // has no contest and never will: no section, instead of a vote on nothing.
-  const takes =
-    games.takes && !(games.takesMode === 'blind' && games.takes.entries.length === 0) ? games.takes : null
+  // A round nobody wrote for, once nobody can (blind takes are due before the
+  // reveal), has no contest and never will: no section, not a vote on nothing.
+  const over = games.takes !== null && games.takes.entries.length === 0 && (games.takesMode === 'blind' || games.takes.closed)
+  const takes = over ? null : games.takes
   if (!games.fight && !takes) return null
 
   return (
@@ -134,6 +125,7 @@ export function RoundGames({ sessionId, members, userId, refreshKey, onSettled }
         <FightCard
           key={`fight:${sessionId}`}
           fight={games.fight}
+          posterPath={posterPath}
           sessionId={sessionId}
           members={members}
           userId={userId}
@@ -173,26 +165,9 @@ export function RoundGames({ sessionId, members, userId, refreshKey, onSettled }
 
 // ---- shared pieces ---------------------------------------------------------------
 
-function SectionHeader({ label, tone, aside }: { label: string; tone: string; aside: ReactNode }) {
-  return (
-    <div className="mb-3 flex items-baseline justify-between gap-3 px-1">
-      <p className={`text-[11px] font-semibold uppercase tracking-[0.2em] ${tone}`}>{label}</p>
-      <p className="shrink-0 font-mono text-[10px] text-muted">{aside}</p>
-    </div>
-  )
-}
-
-function CheckIcon() {
-  return (
-    <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.6" strokeLinecap="round" strokeLinejoin="round" aria-hidden>
-      <path d="M5 12.5l4.5 4.5L19 7.5" />
-    </svg>
-  )
-}
-
-/** Report with an inline confirm, the house pattern for anything consequential. */
+/** Report, and the question it asks first. */
 function ReportButton({ postId, what }: { postId: string; what: string }) {
-  const [state, setState] = useState<'idle' | 'confirm' | 'busy' | 'done'>('idle')
+  const [state, setState] = useState<'idle' | 'asking' | 'busy' | 'done'>('idle')
   const [error, setError] = useState<string | null>(null)
   async function report() {
     setState('busy')
@@ -201,51 +176,41 @@ function ReportButton({ postId, what }: { postId: string; what: string }) {
       await reportRoundPost(postId, null)
       setState('done')
     } catch (err) {
-      setError(errorText(err, 'Could not report that'))
-      setState('confirm')
+      setError(saidWhy(err, 'It could not be reported. Try again.'))
+      setState('asking')
     }
   }
   if (state === 'done') {
-    return <p className="mt-2 font-mono text-[10px] text-muted">Reported. Thanks for flagging it.</p>
+    return (
+      <p role="status" className="t-small mt-2 text-muted">
+        Reported. It goes to review.
+      </p>
+    )
   }
   if (state === 'idle') {
     return (
-      <button
-        type="button"
-        onClick={() => setState('confirm')}
-        className="mt-1 min-h-9 rounded-full px-1 text-[11px] font-semibold text-muted transition-colors hover:text-coral"
-      >
+      <button type="button" onClick={() => setState('asking')} className="t-small min-h-11 pr-3 text-muted">
         Report
       </button>
     )
   }
   return (
-    <div className="mt-2 rounded-2xl border border-coral/30 bg-coral/5 p-3">
-      <p className="text-[12px] leading-snug text-muted">
-        Report this {what}? Three reports hide it until a moderator looks.
-      </p>
-      {error && (
-        <p role="alert" className="mt-1.5 text-[12px] leading-snug text-coral">
-          {error}
-        </p>
-      )}
-      <div className="mt-2.5 flex items-center gap-2">
-        <button
-          type="button"
-          onClick={() => setState('idle')}
-          className="min-h-9 flex-1 rounded-full border border-line text-[12px] font-semibold text-muted transition-colors hover:text-text"
-        >
-          Cancel
-        </button>
-        <button
-          type="button"
-          disabled={state === 'busy'}
-          onClick={() => void report()}
-          className="min-h-9 flex-1 rounded-full bg-coral/90 text-[12px] font-bold text-bg transition-transform active:scale-[0.98] disabled:opacity-60"
-        >
-          {state === 'busy' ? 'Reporting…' : 'Report'}
-        </button>
-      </div>
+    // out from beside the face (Said), to the full width every question gets
+    <div className="-ml-14 mt-3 grow basis-full">
+      <Ask
+        question={`Report this ${what}?`}
+        note="It goes to review. Three reports hide it until someone has looked."
+        yes="Report it"
+        no="Go back"
+        busy={state === 'busy'}
+        busyLabel="Reporting…"
+        onYes={() => void report()}
+        onNo={() => {
+          setError(null)
+          setState('idle')
+        }}
+      />
+      {error && <Problem className="bleed-x">{error}</Problem>}
     </div>
   )
 }
@@ -278,8 +243,8 @@ function Composer({
   note?: ReactNode
 }) {
   return (
-    <div className="mt-4">
-      <label htmlFor={id} className="mb-1.5 block px-1 font-mono text-[10px] uppercase tracking-[0.14em] text-muted">
+    <div className="mt-6">
+      <label htmlFor={id} className="t-h3 mb-3 block">
         {label}
       </label>
       <textarea
@@ -290,35 +255,22 @@ function Composer({
         disabled={busy}
         onChange={(e) => onChange(e.target.value)}
         placeholder={placeholder}
-        className={`${fieldClass} resize-none leading-snug disabled:opacity-60`}
+        className={`${fieldClass} resize-none`}
       />
-      <div className="mt-1 flex items-start justify-between gap-3 px-1">
-        <div className="min-w-0 text-[12px] leading-snug text-muted">{note}</div>
-        <span className="tabular shrink-0 font-mono text-[10px] text-muted">
+      <div className="t-small mt-1.5 flex items-start justify-between gap-3 text-muted">
+        <div className="min-w-0">{note}</div>
+        <span className="shrink-0">
           {value.length}/{max}
         </span>
       </div>
-      {error && (
-        <p role="alert" className="mt-1.5 px-1 text-[13px] leading-snug text-coral">
-          {error}
-        </p>
-      )}
-      <div className="mt-2.5 flex items-center gap-2">
+      {error && <Problem className="bleed-x mt-3">{error}</Problem>}
+      <div className="bleed-x mt-3 flex gap-0.5">
         {onCancel && (
-          <button
-            type="button"
-            onClick={onCancel}
-            disabled={busy}
-            className="min-h-11 flex-1 rounded-full border border-line text-[13px] font-semibold text-muted transition-colors hover:text-text disabled:opacity-60"
-          >
+          <CtaButton tone="quiet" onClick={onCancel} disabled={busy}>
             Cancel
-          </button>
+          </CtaButton>
         )}
-        <CtaButton
-          onClick={onSubmit}
-          disabled={busy || value.trim().length === 0}
-          className="min-h-11 flex-1 px-4 text-[13px]"
-        >
+        <CtaButton onClick={onSubmit} disabled={busy || value.trim().length === 0}>
           {cta}
         </CtaButton>
       </div>
@@ -326,10 +278,53 @@ function Composer({
   )
 }
 
+/** Somebody's words under their face, the way every quote on the night is set. */
+function Said({
+  id,
+  members,
+  name,
+  quote,
+  aside,
+  children,
+}: {
+  id: string
+  members: MemberInfo[]
+  name: string
+  quote: string
+  /** "3 votes", "Won the fight". */
+  aside?: string
+  children?: ReactNode
+}) {
+  const member = members.find((m) => m.userId === id)
+  return (
+    <figure className="flex items-start gap-3">
+      <Avatar
+        avatarKey={member?.avatarKey}
+        displayName={member?.displayName ?? name}
+        color={colorForMember(members, id)}
+        size={44}
+      />
+      <div className="min-w-0 flex-1">
+        <blockquote className="t-h3 whitespace-pre-line break-words font-semibold" style={{ lineHeight: 1.16 }}>
+          {quote}
+        </blockquote>
+        <figcaption className="t-small mt-1.5">
+          {name}
+          {aside && <span className="font-bold">, {aside}</span>}
+        </figcaption>
+        {children}
+      </div>
+    </figure>
+  )
+}
+
+const votesText = (n: number | null) => (n === null ? '' : `${n} ${n === 1 ? 'vote' : 'votes'}`)
+
 // ---- the fight ------------------------------------------------------------------
 
 function FightCard({
   fight,
+  posterPath,
   sessionId,
   members,
   userId,
@@ -339,6 +334,7 @@ function FightCard({
   withTerms,
 }: {
   fight: RoundFight
+  posterPath: string | null
   sessionId: string
   members: MemberInfo[]
   userId: string
@@ -362,7 +358,7 @@ function FightCard({
       setEditing(false)
       await onChanged()
     } catch (err) {
-      setActionError(errorText(err, 'Could not post your argument'))
+      setActionError(saidWhy(err, 'Your argument did not post. Try again.'))
     } finally {
       setBusy(false)
     }
@@ -375,7 +371,7 @@ function FightCard({
       await castRoundVote(sessionId, 'fight', choice)
       await onChanged()
     } catch (err) {
-      setActionError(errorText(err, 'Could not save your vote'))
+      setActionError(saidWhy(err, 'Your vote did not save. Try again.'))
     } finally {
       setBusy(false)
     }
@@ -384,24 +380,22 @@ function FightCard({
   const name = (id: string) => nameFor(id)
   const isWinner = (side: FightSide) => fight.outcome === 'win' && fight.winnerId === side.memberId
 
-  const corner = (side: FightSide, flip: boolean) => {
+  const corner = (side: FightSide) => {
     const member = members.find((m) => m.userId === side.memberId)
     return (
-      <div className={`flex min-w-0 flex-1 items-center gap-2.5 ${flip ? 'flex-row-reverse text-right' : ''}`}>
-        <Avatar
-          avatarKey={member?.avatarKey}
-          displayName={member?.displayName ?? name(side.memberId)}
-          color={colorForMember(members, side.memberId)}
-          size={38}
-        />
-        <div className="min-w-0">
-          <p className={`truncate text-[13px] font-semibold ${side.memberId === userId ? 'text-gold' : ''}`}>
-            {name(side.memberId)}
-          </p>
-          <p className="tabular font-display text-[28px] font-semibold leading-none" style={{ color: scoreColor(side.score) }}>
-            {side.score}
-          </p>
-        </div>
+      <div className="flex min-w-0 items-end gap-2.5">
+        <span className="t-num -ml-1 block leading-[.74]" style={{ fontSize: 132 }}>
+          {side.score}
+        </span>
+        <span className="min-w-0">
+          <Avatar
+            avatarKey={member?.avatarKey}
+            displayName={member?.displayName ?? name(side.memberId)}
+            color={colorForMember(members, side.memberId)}
+            size={44}
+          />
+          <span className="t-row mt-1.5 block truncate leading-none">{name(side.memberId)}</span>
+        </span>
       </div>
     )
   }
@@ -410,50 +404,31 @@ function FightCard({
     const who = name(side.memberId)
     if (side.argument !== null) {
       return (
-        <figure key={side.memberId} className="border-l-2 pl-3" style={{ borderColor: colorForMember(members, side.memberId) }}>
-          <figcaption className="flex flex-wrap items-center gap-2 font-mono text-[10px] uppercase tracking-[0.14em] text-muted">
-            {who}
-            {isWinner(side) && (
-              <span className="rounded-full border border-gold/40 bg-gold/10 px-2 py-0.5 text-[9px] font-semibold text-gold">
-                Won the fight
-              </span>
-            )}
-            {side.votes !== null && (
-              <span className="tabular">
-                {side.votes} {side.votes === 1 ? 'vote' : 'votes'}
-              </span>
-            )}
-          </figcaption>
-          <blockquote className="mt-1 whitespace-pre-line text-[14px] leading-snug">&ldquo;{side.argument}&rdquo;</blockquote>
+        <Said
+          key={side.memberId}
+          id={side.memberId}
+          members={members}
+          name={who}
+          quote={side.argument}
+          aside={[isWinner(side) && 'won the fight', votesText(side.votes)].filter(Boolean).join(', ')}
+        >
           {side.memberId !== userId && side.postId && fight.phase !== 'arguing' && (
             <ReportButton postId={side.postId} what="argument" />
           )}
-        </figure>
-      )
-    }
-    if (side.hidden) {
-      return (
-        <p key={side.memberId} className="text-[13px] leading-snug text-muted">
-          {who === 'You' ? 'Your' : `${who}'s`} argument is hidden.
-        </p>
-      )
-    }
-    if (side.argued) {
-      return (
-        <p key={side.memberId} className="text-[13px] leading-snug text-muted">
-          {who} made a case. It drops when both are in.
-        </p>
+        </Said>
       )
     }
     return (
-      <p key={side.memberId} className="text-[13px] leading-snug text-muted">
-        {who === 'You' ? "You haven't" : `${who} hasn't`} made a case{fight.phase === 'closed' ? '.' : ' yet.'}
+      <p key={side.memberId} className="t-body">
+        {side.hidden
+          ? `${who === 'You' ? 'Your' : `${who}'s`} argument is hidden.`
+          : side.argued
+            ? `${who} made a case. It drops when both are in.`
+            : `${who === 'You' ? "You haven't" : `${who} hasn't`} made a case${fight.phase === 'closed' ? '.' : ' yet.'}`}
       </p>
     )
   }
 
-  const phaseChip =
-    fight.phase === 'arguing' ? 'Arguing' : fight.phase === 'judging' ? 'Judging' : 'Decided'
   // A clock that ran out reads "closed" until the server's next answer, and
   // that word never follows "in".
   const due = untilLabel(fight.argumentsDue, now)
@@ -486,45 +461,44 @@ function FightCard({
       />
     ) : (
       <>
-        <div className="mt-4">{argumentBlock(mine)}</div>
-        <p className="mt-3 text-[13px] leading-snug text-muted">
+        <div className="mt-6">{argumentBlock(mine)}</div>
+        <p className="t-body mt-4">
           Sealed until {name(theirs.memberId)} answers. You can still edit yours until then.
         </p>
-        <button
-          type="button"
+        <Action
           onClick={() => {
             setDraft(mine.argument ?? '')
             setEditing(true)
           }}
-          className="mt-2 min-h-10 rounded-full border border-line px-4 text-[12px] font-semibold text-muted transition-colors hover:text-text active:bg-surface-2"
         >
           Edit my argument
-        </button>
+        </Action>
       </>
     )
   } else if (fight.phase === 'arguing') {
+    const first = [fight.high, fight.low].find((s) => s.argued)
+    const other = first === fight.high ? fight.low : fight.high
     body = (
-      <>
-        <div className="mt-4 space-y-2">
-          {argumentBlock(fight.high)}
-          {argumentBlock(fight.low)}
-        </div>
-        <p className="mt-3 text-[13px] leading-snug text-muted">
-          {name(fight.high.memberId)} and {name(fight.low.memberId)} get one argument each. Judging
-          opens when both are in. {dueLine}
+      <div className="mt-6">
+        {[fight.high, fight.low].filter((s) => s.hidden).map(argumentBlock)}
+        <p className="t-body">
+          {first
+            ? `${name(first.memberId)} made a case. It drops when ${name(other.memberId)} answers.`
+            : `${name(fight.high.memberId)} and ${name(fight.low.memberId)} get one argument each. Judging opens when both are in.`}{' '}
+          {dueLine}
         </p>
-      </>
+      </div>
     )
   } else {
     body = (
       <>
-        <div className="mt-4 space-y-3.5">
+        <div className="mt-6 flex flex-col gap-5">
           {argumentBlock(fight.high)}
           {argumentBlock(fight.low)}
         </div>
         {fight.phase === 'judging' && fight.me === 'judge' && (
-          <div className="mt-4">
-            <div className="grid grid-cols-2 gap-2" role="group" aria-label="Who won the fight?">
+          <>
+            <div className="bleed-x mt-6 flex gap-0.5" role="group" aria-label="Who won the fight?">
               {[fight.high, fight.low].map((side) => {
                 const on = fight.myVote === side.memberId
                 return (
@@ -534,68 +508,55 @@ function FightCard({
                     aria-pressed={on}
                     disabled={busy}
                     onClick={() => void vote(on ? null : side.memberId)}
-                    className={`flex min-h-11 items-center justify-center gap-1.5 rounded-full border px-3 text-[13px] font-semibold transition-colors disabled:opacity-60 ${
-                      on ? 'border-teal/60 bg-teal/15 text-teal' : 'border-line text-muted hover:text-text active:bg-surface-2'
-                    }`}
+                    data-tone={on ? 'main' : 'quiet'}
+                    className="mp-btn"
                   >
+                    <span className="min-w-0 truncate">{name(side.memberId)} wins</span>
                     {on && <CheckIcon />}
-                    <span className="truncate">{name(side.memberId)} wins</span>
                   </button>
                 )
               })}
             </div>
-            <p className="mt-2 text-[12px] leading-snug text-muted">
+            <p className="t-small mt-3 text-muted">
               {fight.myVote === null && fight.judges - fight.voted === 1
                 ? 'Yours is the last vote, so it rings the bell: the result is final.'
-                : 'Votes stay sealed until the bell, and you can switch until then.'}{' '}
-              {fight.voted} of{' '}
-              {fight.judges} {fight.judges === 1 ? 'judge has' : 'judges have'} voted{bellLine}.
+                : `Votes stay sealed until the bell, and you can switch until then. ${fight.voted} of ${fight.judges} judges have voted${bellLine}.`}
             </p>
-          </div>
+          </>
         )}
         {fight.phase === 'judging' && fight.me !== 'judge' && (
-          <p className="mt-3 text-[13px] leading-snug text-muted">
+          <p className="t-body mt-4 text-muted">
             {fight.me === 'watcher' ? 'You can watch this fight, but not judge it. ' : 'The group is judging. '}
             {fight.voted} of {fight.judges} {fight.judges === 1 ? 'judge has' : 'judges have'} voted
             {bellLine}.
           </p>
         )}
-        {fight.phase === 'closed' && (
-          <p className="mt-4 font-display text-[18px] font-medium leading-snug">{fightVerdict(fight, name)}</p>
-        )}
-        {actionError && (
-          <p role="alert" className="mt-2 text-[13px] leading-snug text-coral">
-            {actionError}
-          </p>
-        )}
+        {fight.phase === 'closed' && <p className="t-h2 mt-6">{fightVerdict(fight, name)}</p>}
+        {actionError && <Problem className="bleed-x mt-3">{actionError}</Problem>}
       </>
     )
   }
 
   return (
-    <section className="mp-rise mt-7" style={{ animationDelay: '100ms' }}>
-      <SectionHeader label="The fight" tone="text-coral" aside={phaseChip} />
-      <div className="mp-card rounded-[26px] p-5">
-        {/* The Reveal headline just above already says "Split over" this. */}
-        <h3 className="font-display text-[22px] font-semibold leading-tight">
-          The <span className="text-coral">{fight.categoryLabel}</span> fight
-        </h3>
-        {/* Only the rule in force, and none once it is decided. */}
-        {fight.phase !== 'closed' && (
-          <p className="mt-1 text-[13px] leading-snug text-muted">
-            {fight.phase === 'arguing'
-              ? 'Top and bottom scores make their case.'
-              : 'Everyone else who played picks the winner.'}
-          </p>
-        )}
-        <div className="mt-4 flex items-center gap-3">
-          {corner(fight.high, false)}
-          <span className="shrink-0 font-mono text-[10px] font-semibold uppercase tracking-[0.2em] text-muted">vs</span>
-          {corner(fight.low, true)}
-        </div>
-        {body}
+    <Film posterPath={posterPath} lights="down" className="bleed-x mt-11 px-5 pb-7 pt-7">
+      <SectionTitle
+        // Only the rule in force, and none once it is decided.
+        note={
+          fight.phase === 'arguing'
+            ? 'The top and bottom scores make their case.'
+            : fight.phase === 'judging'
+              ? 'Everyone else who played picks the winner.'
+              : undefined
+        }
+      >
+        The {fight.categoryLabel} fight
+      </SectionTitle>
+      <div className="mt-7 flex items-end justify-between gap-4">
+        {corner(fight.high)}
+        {corner(fight.low)}
       </div>
-    </section>
+      {body}
+    </Film>
   )
 }
 
@@ -635,7 +596,7 @@ function TakesSection({
       setDraft('')
       await onChanged()
     } catch (err) {
-      setActionError(errorText(err, 'Could not post your take'))
+      setActionError(saidWhy(err, 'Your take did not post. Try again.'))
     } finally {
       setBusy(false)
     }
@@ -648,7 +609,7 @@ function TakesSection({
       await castRoundVote(sessionId, 'take', choice)
       await onChanged()
     } catch (err) {
-      setActionError(errorText(err, 'Could not save your vote'))
+      setActionError(saidWhy(err, 'Your vote did not save. Try again.'))
     } finally {
       setBusy(false)
     }
@@ -667,63 +628,32 @@ function TakesSection({
         ? 'Voting is closing'
         : `Votes close in ${closes}`
 
-  const entry = (e: RoundTake, i: number) => {
-    const member = members.find((m) => m.userId === e.authorId)
+  const entry = (e: RoundTake) => {
     const on = takes.myVote === e.authorId
     return (
-      <li key={e.postId} className={`py-3.5 ${i > 0 ? 'border-t border-line/50' : ''}`}>
-        <div className="flex items-start gap-3">
-          <Avatar
-            avatarKey={member?.avatarKey}
-            displayName={member?.displayName ?? nameFor(e.authorId)}
-            color={colorForMember(members, e.authorId)}
-            size={28}
-          />
-          <div className="min-w-0 flex-1">
-            <div className="flex flex-wrap items-center gap-2">
-              <p className={`font-mono text-[10px] uppercase tracking-[0.14em] ${e.mine ? 'text-gold' : 'text-muted'}`}>
-                {nameFor(e.authorId)}
-              </p>
-              {e.winner && (
-                <span className="rounded-full border border-gold/40 bg-gold/10 px-2 py-0.5 font-mono text-[9px] font-semibold uppercase tracking-wide text-gold">
-                  Best take
-                </span>
+      <li key={e.postId}>
+        <Said
+          id={e.authorId}
+          members={members}
+          name={nameFor(e.authorId)}
+          quote={e.body}
+          aside={[e.winner && 'best take', votesText(e.votes)].filter(Boolean).join(', ')}
+        >
+          {e.hidden && (
+            <Problem className="mt-2">Hidden from the group while a moderator reviews it.</Problem>
+          )}
+          {!e.mine && (
+            <div className="mt-2 flex flex-wrap items-center gap-x-4">
+              {takes.canVote && !loneBlind && (
+                <Chip on={on} disabled={busy} onClick={() => void vote(on ? null : e.authorId)}>
+                  {on && <CheckIcon size={16} />}
+                  {on ? 'Your pick' : 'Pick as best'}
+                </Chip>
               )}
-              {e.votes !== null && (
-                <span className="tabular font-mono text-[10px] text-muted">
-                  {e.votes} {e.votes === 1 ? 'vote' : 'votes'}
-                </span>
-              )}
+              <ReportButton postId={e.postId} what="take" />
             </div>
-            <p className={`mt-0.5 whitespace-pre-line text-[14px] leading-snug ${e.hidden ? 'text-muted' : ''}`}>
-              &ldquo;{e.body}&rdquo;
-            </p>
-            {e.hidden && (
-              <p className="mt-1 text-[12px] leading-snug text-coral">
-                Hidden from the group while a moderator reviews it.
-              </p>
-            )}
-            {!e.mine && (
-              <div className="flex flex-wrap items-center gap-2">
-                {takes.canVote && !loneBlind && (
-                  <button
-                    type="button"
-                    aria-pressed={on}
-                    disabled={busy}
-                    onClick={() => void vote(on ? null : e.authorId)}
-                    className={`mt-2 flex min-h-9 items-center gap-1.5 rounded-full border px-3.5 text-[12px] font-semibold transition-colors disabled:opacity-60 ${
-                      on ? 'border-teal/60 bg-teal/15 text-teal' : 'border-line text-muted hover:text-text active:bg-surface-2'
-                    }`}
-                  >
-                    {on && <CheckIcon />}
-                    {on ? 'Your pick' : 'Pick as best'}
-                  </button>
-                )}
-                <ReportButton postId={e.postId} what="take" />
-              </div>
-            )}
-          </div>
-        </div>
+          )}
+        </Said>
       </li>
     )
   }
@@ -748,55 +678,47 @@ function TakesSection({
   const showComposer = takes.canWrite && (!myEntry || editing)
 
   return (
-    <section className="mp-rise mt-7" style={{ animationDelay: '120ms' }}>
-      <SectionHeader label="Best take" tone="text-gold" aside={aside} />
-      <div className="mp-card rounded-[26px] px-5 py-2">
-        {takes.entries.length > 0 ? (
-          <ul>{takes.entries.map(entry)}</ul>
-        ) : (
-          <p className="py-4 text-[13px] leading-snug text-muted">
-            {takesMode === 'after' && takes.canWrite
-              ? 'No takes yet. Write the first one and the group votes on the best.'
-              : 'Nobody wrote a take this round.'}
-          </p>
-        )}
-        {showComposer && (
-          <div className="border-t border-line/50 pb-3">
-            <Composer
-              id={`take-${sessionId}`}
-              label={myEntry ? 'Edit your take' : 'Your take'}
-              value={draft}
-              max={TAKE_MAX}
-              placeholder="What did everyone else miss? The group votes on the best take."
-              busy={busy}
-              error={actionError}
-              cta={busy ? 'Posting…' : myEntry ? 'Save my take' : 'Post my take'}
-              onChange={setDraft}
-              onSubmit={() => withTerms(() => void post())}
-              onCancel={editing ? () => setEditing(false) : undefined}
-              note="Once someone votes for it, it stays as it is."
-            />
-          </div>
-        )}
-        {takes.canWrite && myEntry && !editing && (
-          <button
-            type="button"
-            onClick={() => {
-              setDraft(myEntry.body)
-              setEditing(true)
-            }}
-            className="mb-3 min-h-10 rounded-full border border-line px-4 text-[12px] font-semibold text-muted transition-colors hover:text-text active:bg-surface-2"
-          >
-            Edit my take
-          </button>
-        )}
-        {!showComposer && actionError && (
-          <p role="alert" className="pb-3 text-[13px] leading-snug text-coral">
-            {actionError}
-          </p>
-        )}
-      </div>
-      <p className="mt-2 px-1 text-[12px] leading-snug text-muted">{footer}</p>
+    <section className="pt-11">
+      <SectionTitle note={aside ?? undefined} className="!mb-5">
+        Best take
+      </SectionTitle>
+      {takes.entries.length > 0 ? (
+        <ul className="flex flex-col gap-6">{takes.entries.map(entry)}</ul>
+      ) : (
+        <p className="t-body">
+          {takesMode === 'after' && takes.canWrite
+            ? 'No takes yet. Write the first one and the group votes on the best.'
+            : 'Nobody wrote a take this round.'}
+        </p>
+      )}
+      <p className="t-small mt-4 text-muted">{footer}</p>
+      {showComposer && (
+        <Composer
+          id={`take-${sessionId}`}
+          label={myEntry ? 'Edit your take' : 'Your take'}
+          value={draft}
+          max={TAKE_MAX}
+          placeholder="What did everyone else miss? The group votes on the best take."
+          busy={busy}
+          error={actionError}
+          cta={busy ? 'Posting…' : myEntry ? 'Save my take' : 'Post my take'}
+          onChange={setDraft}
+          onSubmit={() => withTerms(() => void post())}
+          onCancel={editing ? () => setEditing(false) : undefined}
+          note="Once someone votes for it, it stays as it is."
+        />
+      )}
+      {takes.canWrite && myEntry && !editing && (
+        <Action
+          onClick={() => {
+            setDraft(myEntry.body)
+            setEditing(true)
+          }}
+        >
+          Edit my take
+        </Action>
+      )}
+      {!showComposer && actionError && <Problem className="bleed-x mt-3">{actionError}</Problem>}
     </section>
   )
 }

@@ -1471,6 +1471,94 @@ export type Database = {
           },
         ]
       }
+      round_guesses: {
+        Row: {
+          category_key: string
+          created_at: string
+          guesser_id: string
+          session_id: string
+          side: string
+          target_id: string
+        }
+        Insert: {
+          category_key: string
+          created_at?: string
+          guesser_id: string
+          session_id: string
+          side: string
+          target_id: string
+        }
+        Update: {
+          category_key?: string
+          created_at?: string
+          guesser_id?: string
+          session_id?: string
+          side?: string
+          target_id?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: "round_guesses_guesser_id_fkey"
+            columns: ["guesser_id"]
+            isOneToOne: false
+            referencedRelation: "profiles"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "round_guesses_session_id_fkey"
+            columns: ["session_id"]
+            isOneToOne: false
+            referencedRelation: "reveal_sessions"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "round_guesses_target_id_fkey"
+            columns: ["target_id"]
+            isOneToOne: false
+            referencedRelation: "profiles"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
+      round_lines: {
+        Row: {
+          created_at: string
+          member_id: string
+          points: number[]
+          session_id: string
+          updated_at: string
+        }
+        Insert: {
+          created_at?: string
+          member_id: string
+          points: number[]
+          session_id: string
+          updated_at?: string
+        }
+        Update: {
+          created_at?: string
+          member_id?: string
+          points?: number[]
+          session_id?: string
+          updated_at?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: "round_lines_member_id_fkey"
+            columns: ["member_id"]
+            isOneToOne: false
+            referencedRelation: "profiles"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "round_lines_session_id_fkey"
+            columns: ["session_id"]
+            isOneToOne: false
+            referencedRelation: "reveal_sessions"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
       round_post_reports: {
         Row: {
           created_at: string
@@ -2186,6 +2274,12 @@ export type Database = {
         Args: { p_conversation_id: string }
         Returns: boolean
       }
+      empty_chairs: {
+        Args: { p_session_id: string }
+        Returns: {
+          member_id: string
+        }[]
+      }
       ensure_title: {
         Args: {
           p_media_type: string
@@ -2396,6 +2490,25 @@ export type Database = {
       }
       my_onboarding: { Args: never; Returns: Json }
       my_rewards: { Args: { p_history_limit?: number }; Returns: Json }
+      my_round_guesses: {
+        Args: never
+        Returns: {
+          category_key: string
+          created_at: string
+          session_id: string
+          side: string
+          title_name: string
+        }[]
+      }
+      my_round_lines: {
+        Args: never
+        Returns: {
+          created_at: string
+          points: number[]
+          session_id: string
+          title_name: string
+        }[]
+      }
       my_round_posts: {
         Args: never
         Returns: {
@@ -2486,6 +2599,8 @@ export type Database = {
       reward_day: { Args: { p_user: string }; Returns: string }
       rewards_on: { Args: never; Returns: boolean }
       round_game_state: { Args: { p_session_id: string }; Returns: Json }
+      round_guess_state: { Args: { p_session_id: string }; Returns: Json }
+      round_line_state: { Args: { p_session_id: string }; Returns: Json }
       round_players: {
         Args: { p_session_id: string }
         Returns: {
@@ -2501,8 +2616,21 @@ export type Database = {
         Args: { p_display_name: string; p_rows: Json }
         Returns: string
       }
+      save_round_line: {
+        Args: { p_points: number[]; p_session_id: string }
+        Returns: undefined
+      }
       save_round_take: {
         Args: { p_body: string; p_session_id: string }
+        Returns: undefined
+      }
+      seal_round_guess: {
+        Args: {
+          p_category_key: string
+          p_session_id: string
+          p_side: string
+          p_target_id: string
+        }
         Returns: undefined
       }
       search_my_messages: {

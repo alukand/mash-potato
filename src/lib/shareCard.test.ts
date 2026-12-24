@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { cardSticker, headlineLines, spreadWord } from './shareCard'
+import { cardSticker, nightLine } from './shareCard'
 
 describe('the card mascot', () => {
   it('shouts when the group split, whatever the score', () => {
@@ -15,34 +15,9 @@ describe('the card mascot', () => {
   })
 })
 
-describe('the headline', () => {
-  it('colours the agreed category teal and the split one coral', () => {
-    expect(headlineLines('United on Story. Split over Pacing.')).toEqual([
-      [
-        { text: 'United on ', tone: 'text' },
-        { text: 'Story', tone: 'teal' },
-        { text: '.', tone: 'text' },
-      ],
-      [
-        { text: 'Split over ', tone: 'text' },
-        { text: 'Pacing', tone: 'coral' },
-        { text: '.', tone: 'text' },
-      ],
-    ])
-  })
-
-  it('keeps any other headline as one plain line', () => {
-    expect(headlineLines('Same wavelength, every category.')).toEqual([
-      [{ text: 'Same wavelength, every category.', tone: 'text' }],
-    ])
-  })
-})
-
-describe('the spread meter', () => {
-  it('names how far apart the group was', () => {
-    expect(spreadWord(0.4)).toBe('In sync')
-    expect(spreadWord(1)).toBe('Close call')
-    expect(spreadWord(2.9)).toBe('Close call')
-    expect(spreadWord(3)).toBe('Split')
+describe('whose night it was', () => {
+  it('counts the people and names none of them', () => {
+    expect(nightLine('Sunday Couch', 4)).toBe('Sunday Couch scored it blind, 4 of them.')
+    expect(nightLine('Sunday Couch', 1)).toBe('Sunday Couch scored it blind.')
   })
 })

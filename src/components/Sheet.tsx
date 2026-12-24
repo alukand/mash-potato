@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import type { ReactNode } from 'react'
 import { createPortal } from 'react-dom'
+import { CloseIcon } from './ui'
 
 let openSheets = 0
 let previousOverflow = ''
@@ -52,7 +53,7 @@ export function Sheet({ label, onClose, beforeClose, children, className = '' }:
   }
   return createPortal(
     <dialog ref={ref} tabIndex={-1} aria-label={label} aria-modal="true"
-      className={`mp-sheet mp-card ${closing ? 'mp-sheet-closing' : ''} ${className}`}
+      className={`mp-sheet ${closing ? 'mp-sheet-closing' : ''} ${className}`}
       onCancel={(e) => { e.preventDefault(); dismiss() }}
       // After a declined close a browser may refuse to cancel a second
       // Escape and close the dialog itself. Follow it, so the sheet is never
@@ -68,8 +69,23 @@ export function Sheet({ label, onClose, beforeClose, children, className = '' }:
         if (e.target === e.currentTarget && backdropPress.current && outside(e.clientX, e.clientY)) dismiss()
         backdropPress.current = false
       }}>
-      <div className="mx-auto mb-4 h-1 w-9 rounded-full bg-line" aria-hidden />
+      <div className="mx-auto mb-4 h-1.5 w-10 bg-surface-2" aria-hidden />
       {children}
     </dialog>, document.body,
+  )
+}
+
+/** A sheet's first line: what it is, and the way out, always in that corner. */
+export function SheetHead({ note, children }: { note?: ReactNode; children: ReactNode }) {
+  return (
+    <div className="mb-5">
+      <div className="flex items-start justify-between gap-3">
+        <h2 className="t-h2 min-w-0 pt-1.5">{children}</h2>
+        <button type="button" data-sheet-close aria-label="Close" className="-mr-2.5 grid shrink-0 place-items-center active:opacity-60">
+          <CloseIcon />
+        </button>
+      </div>
+      {note && <p className="t-body mt-1.5 text-muted">{note}</p>}
+    </div>
   )
 }

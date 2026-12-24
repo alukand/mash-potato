@@ -22,6 +22,12 @@ import type { TrophyCount } from './trophies'
 import { genreRowsFromJson, genreRuleFrom, isGenreKey } from './genres'
 import type { GenreKey, GenreRule } from './genres'
 import type { StreamingFilter, StreamingService } from './streaming'
+import { markKey, newestPerTitle } from './yardstick'
+import type { Mark } from './yardstick'
+import { parseRoundLines } from './roundLines'
+import type { RoundLines } from './roundLines'
+import { parseRoundGuesses } from './emptyChair'
+import type { GuessSide, RoundGuesses } from './emptyChair'
 
 export type { SessionRubricEntry } from './mapping'
 export type { TitlePart } from './titleParts'
@@ -616,6 +622,8 @@ export interface SessionInfo {
   state: 'blind' | 'revealed'
   createdBy: string | null
   createdAt: string
+  /** Null while it is blind. */
+  revealedAt: string | null
   titleId: string
   titleName: string
   titleYear: number | null
@@ -645,24 +653,22 @@ export interface NewTitle {
   part?: (TitlePart & { partName: string | null }) | null
 }
 
-/** The group's most recent session (blind or revealed), or null. */
-export async function fetchLatestSession(groupId: string): Promise<SessionInfo | null> {
-  const { data, error } = await supabase
+const sessionRows = () =>
+  supabase
     .from('reveal_sessions')
     .select(
-      'id, state, created_by, created_at, rubric, takes_mode, genre, titles(id, tmdb_id, show_tmdb_id, name, year, media_type, poster_path, season_number, episode_number)',
+      'id, state, created_by, created_at, revealed_at, rubric, takes_mode, genre, titles(id, tmdb_id, show_tmdb_id, name, year, media_type, poster_path, season_number, episode_number)',
     )
-    .eq('group_id', groupId)
-    .order('created_at', { ascending: false })
-    .limit(1)
-  if (error) throw new Error(error.message)
-  const row = data?.[0]
+type SessionRow = NonNullable<Awaited<ReturnType<typeof sessionRows>>['data']>[number]
+
+function sessionFromRow(row: SessionRow | null | undefined): SessionInfo | null {
   if (!row?.titles) return null
   return {
     id: row.id,
     state: row.state,
     createdBy: row.created_by,
     createdAt: row.created_at,
+    revealedAt: row.revealed_at,
     titleId: row.titles.id,
     titleName: row.titles.name,
     titleYear: row.titles.year,
@@ -676,33 +682,42 @@ export async function fetchLatestSession(groupId: string): Promise<SessionInfo |
   }
 }
 
+/** The group's most recent session (blind or revealed), or null. */
+export async function fetchLatestSession(groupId: string): Promise<SessionInfo | null> {
+  const { data, error } = await sessionRows()
+    .eq('group_id', groupId)
+    .order('created_at', { ascending: false })
+    .limit(1)
+  if (error) throw new Error(error.message)
+  return sessionFromRow(data?.[0])
+}
+
+/** The group's most recent Reveal, whatever has started since; or null. */
+export async function fetchLastReveal(groupId: string): Promise<SessionInfo | null> {
+  const { data, error } = await sessionRows()
+    .eq('group_id', groupId)
+    .eq('state', 'revealed')
+    .order('revealed_at', { ascending: false, nullsFirst: false })
+    .limit(1)
+  if (error) throw new Error(error.message)
+  return sessionFromRow(data?.[0])
+}
+
 /** One specific session (any past night from the log). RLS scopes to members. */
 export async function fetchSessionById(sessionId: string): Promise<SessionInfo | null> {
+  const { data, error } = await sessionRows().eq('id', sessionId).maybeSingle()
+  if (error) throw new Error(error.message)
+  return sessionFromRow(data)
+}
+
+/** What the group has already scored, or is scoring: "movie:123", films and shows. */
+export async function fetchGroupSeen(groupId: string): Promise<Set<string>> {
   const { data, error } = await supabase
     .from('reveal_sessions')
-    .select(
-      'id, state, created_by, created_at, rubric, takes_mode, genre, titles(id, tmdb_id, show_tmdb_id, name, year, media_type, poster_path, season_number, episode_number)',
-    )
-    .eq('id', sessionId)
-    .maybeSingle()
+    .select('titles(tmdb_id, show_tmdb_id, media_type)')
+    .eq('group_id', groupId)
   if (error) throw new Error(error.message)
-  if (!data?.titles) return null
-  return {
-    id: data.id,
-    state: data.state,
-    createdBy: data.created_by,
-    createdAt: data.created_at,
-    titleId: data.titles.id,
-    titleName: data.titles.name,
-    titleYear: data.titles.year,
-    titleTmdbId: tmdbIdFromRow(data.titles),
-    mediaType: data.titles.media_type,
-    titlePart: partFromRow(data.titles),
-    posterPath: data.titles.poster_path,
-    rubric: rubricFromJson(data.rubric),
-    takesMode: takesModeFrom(data.takes_mode),
-    genre: isGenreKey(data.genre) ? data.genre : null,
-  }
+  return new Set((data ?? []).flatMap((r) => (r.titles ? [`${r.titles.media_type}:${tmdbIdFromRow(r.titles)}`] : [])))
 }
 
 /**
@@ -783,6 +798,7 @@ export async function createSession(
     state: data.state,
     createdBy: data.created_by,
     createdAt: data.created_at,
+    revealedAt: null,
     titleId,
     // a part's row carries the server-composed label; mirror it until reread
     titleName: title.part ? partTitleName(title.name, title.part) : title.name,
@@ -805,6 +821,44 @@ export async function fetchRoundGames(sessionId: string): Promise<RoundGames> {
   const { data, error } = await supabase.rpc('round_game_state', { p_session_id: sessionId })
   if (error) throw new Error(error.message)
   return parseRoundGames(data)
+}
+
+// ---- the Shape and the Empty Chair (20261223120000) ------------------------
+
+/** This round's lines, as far as you may see them. THE ONE RULE is applied server-side. */
+export async function fetchRoundLines(sessionId: string): Promise<RoundLines> {
+  const { data, error } = await supabase.rpc('round_line_state', { p_session_id: sessionId })
+  if (error) throw new Error(error.message)
+  return parseRoundLines(data)
+}
+
+/** Save your line: any number of times while blind, once after the reveal. */
+export async function saveRoundLine(sessionId: string, points: number[]): Promise<void> {
+  const { error } = await supabase.rpc('save_round_line', { p_session_id: sessionId, p_points: points })
+  if (error) throw new Error(error.message)
+}
+
+/** Who you can guess about, and the guesses you may read. */
+export async function fetchRoundGuesses(sessionId: string): Promise<RoundGuesses> {
+  const { data, error } = await supabase.rpc('round_guess_state', { p_session_id: sessionId })
+  if (error) throw new Error(error.message)
+  return parseRoundGuesses(data)
+}
+
+/** Seal one guess about a member who missed the night. It cannot be changed. */
+export async function sealRoundGuess(
+  sessionId: string,
+  targetId: string,
+  categoryKey: string,
+  side: GuessSide,
+): Promise<void> {
+  const { error } = await supabase.rpc('seal_round_guess', {
+    p_session_id: sessionId,
+    p_target_id: targetId,
+    p_category_key: categoryKey,
+    p_side: side,
+  })
+  if (error) throw new Error(error.message)
 }
 
 /** Save your take on a round; an empty body deletes it. */
@@ -1238,7 +1292,7 @@ export async function fetchDiscover(
 /** Public TMDB CDN url for a poster/profile image (no key required). */
 export function posterUrl(
   posterPath: string,
-  size: 'w92' | 'w185' | 'w342' = 'w185',
+  size: 'w92' | 'w185' | 'w342' | 'w500' = 'w185',
 ): string {
   return `https://image.tmdb.org/t/p/${size}${posterPath}`
 }
@@ -1780,6 +1834,53 @@ async function loadGroupHistory(groupId: string): Promise<GroupHistoryNight[]> {
   })
 }
 
+/** A night you and one other person both scored, whichever group it was in. */
+export interface NightTogether extends GroupHistoryNight {
+  groupId: string
+}
+
+/**
+ * Every night you and someone else both locked a card for, newest first. The
+ * server hands over their card only once the night is revealed AND you have
+ * locked your own (`scores_select_revealed`), so nothing blind comes through.
+ */
+export async function fetchNightsWith(userId: string, otherId: string): Promise<NightTogether[]> {
+  const { data, error } = await supabase
+    .from('member_scores')
+    .select(
+      'member_id, locked, scores, reveal_sessions!inner(id, group_id, state, revealed_at, rubric, titles(tmdb_id, show_tmdb_id, media_type, name, year, poster_path))',
+    )
+    .in('member_id', [userId, otherId])
+    .eq('locked', true)
+    .eq('reveal_sessions.state', 'revealed')
+  if (error) throw new Error(error.message)
+  const nights = new Map<string, NightTogether>()
+  for (const row of data ?? []) {
+    const s = row.reveal_sessions
+    if (!s.titles) continue
+    const card = scorecardFromRow(row)
+    const night = nights.get(s.id)
+    if (night) night.cards.push(card)
+    else {
+      nights.set(s.id, {
+        sessionId: s.id,
+        groupId: s.group_id,
+        titleName: s.titles.name,
+        titleYear: s.titles.year,
+        mediaType: s.titles.media_type,
+        posterPath: s.titles.poster_path,
+        tmdbId: tmdbIdFromRow(s.titles),
+        revealedAt: s.revealed_at,
+        rubric: rubricFromJson(s.rubric) ?? [],
+        cards: [card],
+      })
+    }
+  }
+  return [...nights.values()]
+    .filter((n) => n.cards.length === 2 && n.rubric.length > 0)
+    .sort((a, b) => (b.revealedAt ?? '').localeCompare(a.revealedAt ?? ''))
+}
+
 /** The group's memory, unabridged — see `GroupHistoryNight`. */
 export async function fetchGroupHistory(groupId: string): Promise<GroupHistoryNight[]> {
   return loadGroupHistory(groupId)
@@ -1991,6 +2092,125 @@ export async function fetchMyGlobalRatings(userId: string): Promise<RatedTitle[]
     }))
 }
 
+// ---- the yardstick ---------------------------------------------------------
+
+/**
+ * Every scorecard of yours, solo and locked group cards, for lib/yardstick.ts.
+ * Your own rows only, so it is safe to read while a round is blind.
+ */
+export async function fetchMyMarks(userId: string): Promise<Mark[]> {
+  const [solo, group] = await Promise.all([
+    supabase
+      .from('global_ratings')
+      .select(
+        'updated_at, scores, titles(id, tmdb_id, show_tmdb_id, media_type, name, poster_path, season_number, episode_number)',
+      )
+      .eq('user_id', userId),
+    supabase
+      .from('member_scores')
+      .select(
+        'updated_at, scores, reveal_sessions(titles(id, tmdb_id, show_tmdb_id, media_type, name, poster_path, season_number, episode_number))',
+      )
+      .eq('member_id', userId)
+      .eq('locked', true),
+  ])
+  if (solo.error) throw new Error(solo.error.message)
+  if (group.error) throw new Error(group.error.message)
+  const rows = [
+    ...(solo.data ?? []).map((r) => ({ at: r.updated_at, scores: r.scores, title: r.titles })),
+    ...(group.data ?? []).map((r) => ({ at: r.updated_at, scores: r.scores, title: r.reveal_sessions?.titles })),
+  ]
+  return newestPerTitle(
+    rows.flatMap(({ at, scores, title }) =>
+      title
+        ? [
+            {
+              key: markKey({
+                titleId: title.id,
+                tmdbId: tmdbIdFromRow(title),
+                mediaType: title.media_type,
+                part: partFromRow(title),
+              }),
+              name: title.name,
+              posterPath: title.poster_path,
+              scores: scoresFromJson(scores),
+              at,
+            },
+          ]
+        : [],
+    ),
+  )
+}
+
+// ---- your scale ------------------------------------------------------------
+
+/** A film you have scored, and the number it came to on the card you used. */
+export interface ScoredTitle {
+  /** titles.id of the card that counts. */
+  titleId: string
+  tmdbId: number | null
+  mediaType: 'movie' | 'tv'
+  part: TitlePart | null
+  name: string
+  year: number | null
+  posterPath: string | null
+  score: number
+  /** ISO time of the card. */
+  at: string
+}
+
+/**
+ * Everything you have scored, alone or with a group, newest first. Scored
+ * twice, a title counts once, at the number you gave it last. Your own locked
+ * cards only, so it is safe to read while a round is blind.
+ */
+export async function fetchMyScale(userId: string, mode: TasteMode): Promise<ScoredTitle[]> {
+  const [solo, group] = await Promise.all([
+    supabase
+      .from('global_ratings')
+      .select(
+        'updated_at, scores, rubric, titles(id, tmdb_id, show_tmdb_id, media_type, name, year, poster_path, season_number, episode_number)',
+      )
+      .eq('user_id', userId),
+    supabase
+      .from('member_scores')
+      .select(
+        'updated_at, scores, reveal_sessions(rubric, titles(id, tmdb_id, show_tmdb_id, media_type, name, year, poster_path, season_number, episode_number))',
+      )
+      .eq('member_id', userId)
+      .eq('locked', true),
+  ])
+  if (solo.error) throw new Error(solo.error.message)
+  if (group.error) throw new Error(group.error.message)
+  const rows = [
+    ...(solo.data ?? []).map((r) => ({ at: r.updated_at, scores: r.scores, rubric: r.rubric, title: r.titles })),
+    ...(group.data ?? []).map((r) => ({
+      at: r.updated_at,
+      scores: r.scores,
+      rubric: r.reveal_sessions?.rubric ?? null,
+      title: r.reveal_sessions?.titles,
+    })),
+  ].sort((a, b) => b.at.localeCompare(a.at))
+  const seen = new Set<string>()
+  return rows.flatMap(({ at, scores, rubric, title }) => {
+    if (!title) return []
+    const t = {
+      titleId: title.id,
+      tmdbId: tmdbIdFromRow(title),
+      mediaType: title.media_type,
+      part: partFromRow(title),
+      name: title.name,
+      year: title.year,
+      posterPath: title.poster_path,
+    }
+    const key = markKey(t)
+    const score = ratingScore(scoresFromJson(scores), rubricFromJson(rubric), mode)
+    if (score === null || seen.has(key)) return []
+    seen.add(key)
+    return [{ ...t, score, at }]
+  })
+}
+
 // ---- playlists ------------------------------------------------------------
 
 export interface PlaylistSummary {
@@ -2104,10 +2324,11 @@ export async function createPlaylist(
   userId: string,
   name: string,
   groupId: string | null = null,
+  isPublic = true,
 ): Promise<string> {
   const { data, error } = await supabase
     .from('playlists')
-    .insert({ owner_id: userId, name, group_id: groupId })
+    .insert({ owner_id: userId, name, group_id: groupId, is_public: isPublic })
     .select('id')
     .single()
   if (error) throw new Error(error.message)
@@ -2179,7 +2400,9 @@ export async function duplicatePlaylist(
 ): Promise<string> {
   const source = await fetchPlaylist(sourceId)
   if (!source) throw new Error('That playlist is private or gone')
-  const newId = await createPlaylist(userId, source.name, groupId)
+  // Never more public than what it was copied from: a group's list, or a
+  // private one, starts out seen only by you.
+  const newId = await createPlaylist(userId, source.name, groupId, source.isPublic)
   if (source.items.length > 0) {
     const { error } = await supabase.from('playlist_items').insert(
       source.items.map((item) => ({ playlist_id: newId, title_id: item.titleId })),
@@ -2590,7 +2813,7 @@ export async function setGroupVisibility(groupId: string, isPublic: boolean): Pr
  *  theirs), your comments, your playlists, your rubric. RLS already scopes
  *  every query to self. */
 export async function fetchMyExport(userId: string): Promise<Record<string, unknown>> {
-  const [ratings, saved, cards, comments, playlists, rubrics, tokens, joinRequests, following, roundPosts, genreRubrics] = await Promise.all([
+  const [ratings, saved, cards, comments, playlists, rubrics, tokens, joinRequests, following, roundPosts, genreRubrics, roundLines, roundGuesses] = await Promise.all([
     supabase
       .from('global_ratings')
       .select('updated_at, scores, genre, titles(tmdb_id, media_type, name, year)')
@@ -2628,8 +2851,11 @@ export async function fetchMyExport(userId: string): Promise<Record<string, unkn
     supabase.rpc('my_round_posts'),
     // your own rubric for each genre you set one for
     supabase.from('genre_rubrics').select('genre, rows').eq('user_id', userId),
+    // the lines you drew, and the guesses you sealed
+    supabase.rpc('my_round_lines'),
+    supabase.rpc('my_round_guesses'),
   ])
-  for (const q of [ratings, cards, comments, playlists, rubrics, tokens, joinRequests, following, roundPosts, genreRubrics]) {
+  for (const q of [ratings, cards, comments, playlists, rubrics, tokens, joinRequests, following, roundPosts, genreRubrics, roundLines, roundGuesses]) {
     if (q.error) throw new Error(q.error.message)
   }
   return {
@@ -2726,6 +2952,17 @@ export async function fetchMyExport(userId: string): Promise<Record<string, unkn
       kind: r.kind,
       body: r.body,
       postedAt: r.created_at,
+    })),
+    linesDrawn: (roundLines.data ?? []).map((r) => ({
+      title: r.title_name,
+      points: r.points,
+      drawnAt: r.created_at,
+    })),
+    sealedGuesses: (roundGuesses.data ?? []).map((r) => ({
+      title: r.title_name,
+      topCategory: r.category_key,
+      overall: r.side,
+      sealedAt: r.created_at,
     })),
   }
 }
@@ -3097,7 +3334,7 @@ export async function fetchGroupCred(groupId: string): Promise<Map<string, numbe
 /** Live refresh for an open discussion (RLS trims events per subscriber). */
 export function onDiscussionChange(titleId: string, onChange: () => void): () => void {
   const channel = supabase
-    .channel(`discussion-${titleId}`)
+    .channel(`discussion-${titleId}-${channelNonce()}`)
     .on(
       'postgres_changes',
       {
@@ -3568,12 +3805,26 @@ export async function fetchMyBlocks(): Promise<BlockedUser[]> {
   }))
 }
 
-/** Blocking also declines any pending request from them. */
+/** The conversation holding the last thing they said that you can still read. */
+async function lastHeardIn(userId: string): Promise<string | undefined> {
+  const { data } = await supabase
+    .from('messages')
+    .select('conversation_id')
+    .eq('sender_id', userId)
+    .eq('deleted', false)
+    .neq('kind', 'system')
+    .order('created_at', { ascending: false })
+    .limit(1)
+  return data?.[0]?.conversation_id
+}
+
 /**
- * Block, and tell us why. Passing the conversation lets the RPC file a report
- * for that person's latest message in it, so a block reaches the moderation
- * queue under the same 24-hour clock as any other report (guideline 1.2:
- * "blocking should also notify the developer of the inappropriate content").
+ * Block, and tell us why. The RPC files a report for that person's latest
+ * message in the conversation, so a block reaches the moderation queue under
+ * the same 24-hour clock as any other report (guideline 1.2: "blocking should
+ * also notify the developer of the inappropriate content"). Without one (their
+ * page has no message on it) the last place you heard from them stands in. It
+ * also declines any pending request from them.
  */
 export async function blockUserRpc(
   userId: string,
@@ -3582,7 +3833,8 @@ export async function blockUserRpc(
 ): Promise<void> {
   const { error } = await supabase.rpc('block_user', {
     p_user_id: userId,
-    p_conversation_id: conversationId ?? undefined,
+    // looking it up may fail; the block may not
+    p_conversation_id: conversationId ?? (await lastHeardIn(userId).catch(() => undefined)),
     p_reason: reason ?? undefined,
   })
   if (error) throw new Error(error.message)
@@ -3661,27 +3913,47 @@ export function onThreadChange(conversationId: string, onChange: () => void): ()
  * `is_conversation_member(topic-suffix)`, so a non-member can neither send
  * nor receive. On a public channel the topic name would be the only secret.
  *
- * Returns a `{ ping, stop }` pair: ping on keystrokes (throttle at the call
- * site), stop on unmount.
+ * "Read" travels the same way and carries nothing: it only tells the others
+ * to ask again who has read up to when (conversation_read_receipts decides
+ * what they may know). Without it "seen" waited for the next message.
+ *
+ * Returns ping (on keystrokes; throttle at the call site), read (after marking
+ * the chat read) and stop (on unmount).
  */
 export function typingChannel(
   conversationId: string,
   userId: string,
   onTyping: (fromUserId: string) => void,
-): { ping: () => void; stop: () => void } {
+  onRead: () => void,
+): { ping: () => void; read: () => void; stop: () => void } {
   const channel = supabase.channel(`typing:${conversationId}`, {
     config: { private: true, broadcast: { self: false } },
   })
+  let joined = false
+  // Marked read before the channel was up: said once it is.
+  let owed = false
+  const sayRead = () => void channel.send({ type: 'broadcast', event: 'read', payload: {} })
   channel
     .on('broadcast', { event: 'typing' }, (payload) => {
       const from = (payload.payload as { userId?: string } | undefined)?.userId
       // self:false should cover this; belt and braces for reconnects.
       if (typeof from === 'string' && from !== userId) onTyping(from)
     })
-    .subscribe()
+    .on('broadcast', { event: 'read' }, onRead)
+    .subscribe((status) => {
+      joined = status === 'SUBSCRIBED'
+      if (joined && owed) {
+        owed = false
+        sayRead()
+      }
+    })
   return {
     ping: () => {
       void channel.send({ type: 'broadcast', event: 'typing', payload: { userId } })
+    },
+    read: () => {
+      if (joined) sayRead()
+      else owed = true
     },
     stop: () => {
       void supabase.removeChannel(channel)
@@ -3690,16 +3962,21 @@ export function typingChannel(
 }
 
 export function onInboxChange(onChange: () => void): () => void {
+  // One message touches all three tables below: that is one change, not three.
+  let timer: ReturnType<typeof setTimeout> | undefined
+  const soon = () => {
+    clearTimeout(timer)
+    timer = setTimeout(onChange, 150)
+  }
   const channel = supabase
     .channel(`inbox-${channelNonce()}`)
-    .on('postgres_changes', { event: '*', schema: 'public', table: 'messages' }, onChange)
-    .on(
-      'postgres_changes',
-      { event: '*', schema: 'public', table: 'conversations' },
-      onChange,
-    )
+    .on('postgres_changes', { event: '*', schema: 'public', table: 'messages' }, soon)
+    .on('postgres_changes', { event: '*', schema: 'public', table: 'conversations' }, soon)
+    // Reading a chat, or putting it away, changes only my own marker.
+    .on('postgres_changes', { event: '*', schema: 'public', table: 'conversation_state' }, soon)
     .subscribe()
   return () => {
+    clearTimeout(timer)
     void supabase.removeChannel(channel)
   }
 }

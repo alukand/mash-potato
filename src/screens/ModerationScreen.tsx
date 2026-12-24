@@ -1,4 +1,6 @@
 import { useCallback, useEffect, useState } from 'react'
+import { Ask } from '../components/Ask'
+import { Chip, CtaButton, PageHead, Problem, fieldClass } from '../components/ui'
 import {
   fetchAmModerator,
   fetchModerationLog,
@@ -36,10 +38,10 @@ const SLA_HOURS = 24
 function age(firstReported: string): { label: string; overdue: boolean } {
   const ms = Date.now() - new Date(firstReported).getTime()
   const hours = Math.floor(ms / HOUR)
-  if (hours < 1) return { label: 'just now', overdue: false }
-  if (hours < SLA_HOURS) return { label: `${hours}h ago`, overdue: false }
+  if (hours < 1) return { label: 'Just now', overdue: false }
+  if (hours < SLA_HOURS) return { label: `${hours} ${hours === 1 ? 'hour' : 'hours'} ago`, overdue: false }
   const days = Math.floor(hours / SLA_HOURS)
-  return { label: days >= 1 ? `${days}d ago` : `${hours}h ago`, overdue: true }
+  return { label: `${days} ${days === 1 ? 'day' : 'days'} ago`, overdue: true }
 }
 
 /** Whether an unban recorded after this ban has already lifted it. */
@@ -50,20 +52,6 @@ function alreadyLifted(ban: ModerationAction, log: ModerationAction[]): boolean 
       e.action === 'unban' &&
       e.targetUserId === ban.targetUserId &&
       Date.parse(e.createdAt) > at,
-  )
-}
-
-function Pill({ children, tone }: { children: React.ReactNode; tone: 'muted' | 'coral' | 'gold' }) {
-  const tint =
-    tone === 'coral'
-      ? 'border-coral/40 bg-coral/10 text-coral'
-      : tone === 'gold'
-        ? 'border-gold/40 bg-gold/10 text-gold'
-        : 'border-line/60 bg-surface-2/60 text-muted'
-  return (
-    <span className={`rounded-full border px-2 py-0.5 font-mono text-[9px] uppercase tracking-[0.14em] ${tint}`}>
-      {children}
-    </span>
   )
 }
 
@@ -84,93 +72,59 @@ function QueueCard({
   const { label, overdue } = age(item.firstReported)
 
   return (
-    <li className="rounded-2xl border border-line/60 bg-surface/60 p-4">
-      <div className="mb-2 flex flex-wrap items-center gap-1.5">
-        <Pill tone="muted">{KIND_LABEL[item.kind]}</Pill>
-        <Pill tone={item.reportCount > 2 ? 'gold' : 'muted'}>
+    <li className="bg-surface pt-5">
+      <div className="px-5">
+        <div className="flex items-baseline justify-between gap-4">
+          <h2 className="t-h3 min-w-0 break-words">
+            {KIND_LABEL[item.kind]} by {item.authorName}
+          </h2>
+          <span className={`t-small shrink-0 ${overdue ? 'font-bold text-alert' : 'text-muted'}`}>{overdue ? `Overdue, ${label}` : label}</span>
+        </div>
+        <p className="t-small mt-1 text-muted">
           {item.reportCount} {item.reportCount === 1 ? 'report' : 'reports'}
-        </Pill>
-        {item.alreadyHidden && <Pill tone="gold">Auto-hidden</Pill>}
-        {item.authorBanned && <Pill tone="coral">Author banned</Pill>}
-        <span className={`ml-auto font-mono text-[10px] ${overdue ? 'text-coral' : 'text-muted'}`}>
-          {overdue ? `overdue, ${label}` : label}
-        </span>
-      </div>
-
-      <p className="mb-1 text-[12px] text-muted">
-        by <span className="text-text">{item.authorName}</span>
-      </p>
-
-      {/* The reported words, verbatim and unstyled — a judgement call needs the
-          thing itself, not a summary of it. */}
-      <blockquote className="mb-3 whitespace-pre-wrap break-words rounded-xl border border-line/40 bg-surface-2/40 px-3 py-2.5 text-[14px] leading-snug">
-        {item.body || <span className="text-muted">(empty)</span>}
-      </blockquote>
-
-      {item.reasons.length > 0 && (
-        <p className="mb-3 text-[12px] text-muted">
-          <span className="font-mono text-[9px] uppercase tracking-[0.14em]">Reported for</span>{' '}
-          {item.reasons.join(', ')}
+          {item.reasons.length > 0 && `: ${[...new Set(item.reasons)].join(', ')}`}.{item.alreadyHidden && ' Hidden automatically.'}
+          {item.authorBanned && ' This person is already banned.'}
         </p>
-      )}
-
+        {/* The reported words, verbatim: a judgement call needs the thing
+            itself, not a summary of it. */}
+        <blockquote className="t-body mt-4 whitespace-pre-wrap break-words" style={{ fontSize: 20 }}>
+          {item.body || <span className="text-muted">Nothing was written.</span>}
+        </blockquote>
+      </div>
       <input
         value={note}
         onChange={(e) => setNote(e.target.value)}
         maxLength={500}
-        placeholder="Note for the record (optional)"
-        className="mb-2.5 w-full rounded-xl border border-line/60 bg-surface-2/40 px-3 py-2 text-[13px] outline-none placeholder:text-muted focus:border-teal/60"
+        aria-label="Note for the record"
+        placeholder="Note for the record, if it needs one"
+        className={`mt-5 ${fieldClass}`}
+        style={{ paddingInline: 20, background: 'var(--color-surface-2)' }}
       />
-
       {confirmingBan ? (
-        <div className="flex flex-wrap items-center gap-2">
-          <p className="w-full text-[12px] text-coral">
-            Ban {item.authorName}? This removes the content and stops them posting anywhere.
-          </p>
-          <button
-            type="button"
-            disabled={busy}
-            onClick={() => onResolve('ban', note)}
-            className="rounded-full bg-coral px-4 py-2 text-[13px] font-semibold text-bg disabled:opacity-50"
-          >
-            Yes, ban
-          </button>
-          <button
-            type="button"
-            onClick={() => setConfirmingBan(false)}
-            className="rounded-full border border-line/60 px-4 py-2 text-[13px]"
-          >
-            Cancel
-          </button>
+        <div className="p-5 pb-0">
+          <Ask
+            question={`Ban ${item.authorName}?`}
+            note={`This removes the ${KIND_LABEL[item.kind].toLowerCase()} above and stops them posting anywhere.`}
+            yes="Ban them"
+            no="Keep them"
+            busy={busy}
+            onYes={() => onResolve('ban', note)}
+            onNo={() => setConfirmingBan(false)}
+          />
         </div>
       ) : (
-        <div className="flex flex-wrap gap-2">
-          <button
-            type="button"
-            disabled={busy}
-            onClick={() => onResolve('dismiss', note)}
-            className="rounded-full border border-line/60 px-4 py-2 text-[13px] transition-colors hover:border-teal/60 hover:text-teal disabled:opacity-50"
-          >
+        <div className="mt-0.5 flex gap-0.5">
+          <CtaButton disabled={busy} onClick={() => onResolve('dismiss', note)} className="!text-[19px]">
             {/* Three reports auto-hide a comment, so dismissing has to put it
                 back — otherwise brigading is a permanent mute. */}
-            {item.alreadyHidden ? 'Dismiss & restore' : 'Dismiss'}
-          </button>
-          <button
-            type="button"
-            disabled={busy}
-            onClick={() => onResolve('remove', note)}
-            className="rounded-full border border-gold/50 px-4 py-2 text-[13px] text-gold disabled:opacity-50"
-          >
+            {item.alreadyHidden ? 'Put it back' : 'Leave it up'}
+          </CtaButton>
+          <CtaButton tone="danger" disabled={busy} onClick={() => onResolve('remove', note)} className="!text-[19px]">
             Remove
-          </button>
-          <button
-            type="button"
-            disabled={busy}
-            onClick={() => setConfirmingBan(true)}
-            className="rounded-full border border-coral/50 px-4 py-2 text-[13px] text-coral disabled:opacity-50"
-          >
-            Ban author
-          </button>
+          </CtaButton>
+          <CtaButton tone="danger" disabled={busy} onClick={() => setConfirmingBan(true)} className="!text-[19px]">
+            Ban
+          </CtaButton>
         </div>
       )}
     </li>
@@ -192,71 +146,50 @@ function LogRow({
   // Lifting a ban writes a permanent record like any other action, so it
   // asks twice too.
   const [confirmingLift, setConfirmingLift] = useState(false)
-  const verb =
+  const target = entry.targetName ?? 'someone'
+  const what =
     entry.action === 'dismiss'
-      ? 'dismissed a report on'
+      ? `left up a ${entry.targetKind} by ${target}`
       : entry.action === 'remove'
-        ? 'removed a'
+        ? `removed a ${entry.targetKind} by ${target}`
         : entry.action === 'ban'
-          ? 'banned'
-          : 'unbanned'
-  const object =
-    entry.action === 'dismiss'
-      ? `${entry.targetKind} by ${entry.targetName ?? 'someone'}`
-      : entry.action === 'remove'
-        ? `${entry.targetKind} by ${entry.targetName ?? 'someone'}`
-        : (entry.targetName ?? 'someone')
+          ? `banned ${target}`
+          : `lifted the ban on ${target}`
 
   return (
-    <li className="border-b border-line/40 py-2.5 last:border-0">
-      <p className="text-[13px] leading-snug">
-        <span className="text-muted">{entry.moderatorName}</span> {verb}{' '}
-        <span className="text-text">{object}</span>
+    <li className="py-3.5">
+      <p className="t-row break-words">
+        {entry.moderatorName} {what}
       </p>
-      {entry.note && <p className="mt-0.5 text-[12px] italic text-muted">“{entry.note}”</p>}
-      <div className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-1">
-        <span className="font-mono text-[10px] text-muted">
-          {new Date(entry.createdAt).toLocaleString()}
-        </span>
+      {entry.note && <p className="t-body mt-1 break-words">“{entry.note}”</p>}
+      <div className="flex items-center justify-between gap-4">
+        <span className="t-small text-muted">{new Date(entry.createdAt).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' })}</span>
         {/* A ban with no visible way back is a ban nobody reviews — and
             banning from the QUEUE records the content as target_kind, so
             keying this on 'user' hid it from the common path entirely. Key
             it on the affected PERSON instead. Once a later unban has lifted
             it the button goes: another tap would only write the same
             permanent record again. */}
-        {entry.action === 'ban' &&
-          entry.targetUserId &&
-          !lifted &&
-          (confirmingLift ? (
-            <div className="flex items-center gap-2">
-              <button
-                type="button"
-                disabled={busy}
-                onClick={onUnban}
-                className="min-h-11 rounded-full border border-teal/40 bg-teal/10 px-4 text-[13px] font-semibold text-teal disabled:opacity-50"
-              >
-                Yes, lift ban
-              </button>
-              <button
-                type="button"
-                disabled={busy}
-                onClick={() => setConfirmingLift(false)}
-                className="min-h-11 rounded-full border border-line/60 px-4 text-[13px] disabled:opacity-50"
-              >
-                Cancel
-              </button>
-            </div>
-          ) : (
-            <button
-              type="button"
-              onClick={() => setConfirmingLift(true)}
-              // A small link in a dense log: the ::before gives it a 44px target.
-              className="relative text-[12px] text-teal before:absolute before:-inset-x-2 before:-inset-y-3.5 before:content-['']"
-            >
-              Lift ban
-            </button>
-          ))}
+        {entry.action === 'ban' && entry.targetUserId && !lifted && !confirmingLift && (
+          <button type="button" onClick={() => setConfirmingLift(true)} className="t-row min-h-11 shrink-0 active:opacity-60">
+            Lift the ban
+          </button>
+        )}
       </div>
+      {confirmingLift && !lifted && (
+        <div className="mt-3">
+          <Ask
+            question={`Let ${target} back in?`}
+            note="They can post again at once. What was removed stays removed."
+            yes="Lift the ban"
+            no="Keep it"
+            tone="main"
+            busy={busy}
+            onYes={onUnban}
+            onNo={() => setConfirmingLift(false)}
+          />
+        </div>
+      )}
     </li>
   )
 }
@@ -293,8 +226,8 @@ export default function ModerationScreen({ onBack }: { onBack: () => void }) {
       const [q, l] = await Promise.all([fetchModerationQueue(), fetchModerationLog()])
       setQueue(q)
       setLog(l)
-    } catch (e) {
-      setError(e instanceof Error ? e.message : 'Could not load the queue.')
+    } catch {
+      setError('The reports could not load.')
       setLoadFailed(true)
     }
   }, [])
@@ -314,8 +247,8 @@ export default function ModerationScreen({ onBack }: { onBack: () => void }) {
       const [q, l] = await Promise.all([fetchModerationQueue(), fetchModerationLog()])
       setQueue(q)
       setLog(l)
-    } catch (e) {
-      setError(e instanceof Error ? e.message : 'That did not go through.')
+    } catch {
+      setError('That did not go through. Try again.')
     } finally {
       markBusy(item.contentId, false)
     }
@@ -328,8 +261,8 @@ export default function ModerationScreen({ onBack }: { onBack: () => void }) {
     try {
       await setUserBanned(userId, false, 'lifted from the log')
       setLog(await fetchModerationLog())
-    } catch (e) {
-      setError(e instanceof Error ? e.message : 'That did not go through.')
+    } catch {
+      setError('That did not go through. Try again.')
     } finally {
       markBusy(userId, false)
     }
@@ -338,64 +271,32 @@ export default function ModerationScreen({ onBack }: { onBack: () => void }) {
   const overdue = (queue ?? []).filter((i) => age(i.firstReported).overdue).length
 
   return (
-    <div className="px-5 pt-safe pb-10">
-      <header className="mp-rise mb-6 flex items-center gap-3">
-        <button
-          type="button"
-          onClick={onBack}
-          className="grid h-11 w-11 shrink-0 place-items-center rounded-full border border-line/60 text-text transition-colors hover:text-teal"
-          aria-label="Back"
-        >
-          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden>
-            <path d="m15 5-7 7 7 7" />
-          </svg>
-        </button>
-        <div className="min-w-0">
-          <p className="font-mono text-[9px] uppercase tracking-[0.18em] text-muted">House rules</p>
-          <h1 className="truncate font-display text-[22px] font-semibold leading-tight">Reports</h1>
-        </div>
-      </header>
+    <div className="px-5 pb-12">
+      <PageHead onBack={onBack}>Reports</PageHead>
 
       {error && (
-        <p role="alert" className="mb-4 rounded-2xl border border-coral/30 bg-coral/5 px-4 py-3 text-[13px] text-coral">
+        <Problem className="bleed-x mb-5" onRetry={loadFailed ? () => void load() : undefined}>
           {error}
-        </p>
-      )}
-      {loadFailed && (
-        <button
-          type="button"
-          onClick={() => void load()}
-          className="mb-4 min-h-11 rounded-full border border-line/60 px-4 text-[13px] transition-colors hover:border-teal/60 hover:text-teal"
-        >
-          Try again
-        </button>
+        </Problem>
       )}
 
-      {allowed === undefined && !loadFailed && <p className="px-1 font-mono text-[11px] text-muted">checking…</p>}
-
-      {allowed === false && (
-        <p className="rounded-2xl border border-line/60 bg-surface/60 px-4 py-6 text-center text-[14px] text-muted">
-          This queue is for moderators.
+      {allowed === undefined && !loadFailed && (
+        <p role="status" className="t-body text-muted">
+          One moment…
         </p>
       )}
+
+      {allowed === false && <p className="t-body">This page is for moderators.</p>}
 
       {allowed && !loadFailed && (
         <>
-          <div className="mb-4 flex gap-2">
-            {(['queue', 'log'] as const).map((p) => (
-              <button
-                key={p}
-                type="button"
-                onClick={() => setPane(p)}
-                className={`rounded-full px-4 py-1.5 text-[13px] transition-colors ${
-                  pane === p
-                    ? 'bg-teal text-bg font-semibold'
-                    : 'border border-line/60 text-muted'
-                }`}
-              >
-                {p === 'queue' ? `Open${queue?.length ? ` (${queue.length})` : ''}` : 'Recent actions'}
-              </button>
-            ))}
+          <div className="mb-6 flex gap-2">
+            <Chip on={pane === 'queue'} onClick={() => setPane('queue')}>
+              {queue?.length ? `Waiting, ${queue.length}` : 'Waiting'}
+            </Chip>
+            <Chip on={pane === 'log'} onClick={() => setPane('log')}>
+              What was done
+            </Chip>
           </div>
 
           {pane === 'queue' && (
@@ -403,20 +304,17 @@ export default function ModerationScreen({ onBack }: { onBack: () => void }) {
               {/* The SLA is the whole reason this screen exists, so it is stated
                   rather than left to be inferred from timestamps. */}
               {overdue > 0 && (
-                <p className="mb-3 rounded-2xl border border-coral/30 bg-coral/5 px-4 py-2.5 text-[13px] text-coral">
-                  {overdue} {overdue === 1 ? 'report has' : 'reports have'} been waiting more than 24
-                  hours.
-                </p>
+                <Problem className="bleed-x mb-0.5">
+                  {overdue} {overdue === 1 ? 'report has' : 'reports have'} waited more than 24 hours.
+                </Problem>
               )}
               {queue === undefined && (
-                <p className="px-1 font-mono text-[11px] text-muted">reading the queue…</p>
-              )}
-              {queue?.length === 0 && (
-                <p className="rounded-2xl border border-line/60 bg-surface/60 px-4 py-6 text-center text-[14px] text-muted">
-                  Nothing waiting. Reported comments and messages land here.
+                <p role="status" className="t-body text-muted">
+                  Reading them…
                 </p>
               )}
-              <ul className="space-y-3">
+              {queue?.length === 0 && <p className="t-body">Nothing is waiting. Whatever somebody reports lands here.</p>}
+              <ul className="bleed-x flex flex-col gap-3">
                 {(queue ?? []).map((item) => (
                   <QueueCard
                     key={`${item.kind}:${item.contentId}`}
@@ -432,11 +330,9 @@ export default function ModerationScreen({ onBack }: { onBack: () => void }) {
           {pane === 'log' && (
             <>
               {log.length === 0 ? (
-                <p className="rounded-2xl border border-line/60 bg-surface/60 px-4 py-6 text-center text-[14px] text-muted">
-                  No actions yet.
-                </p>
+                <p className="t-body">Nothing yet.</p>
               ) : (
-                <ul className="rounded-2xl border border-line/60 bg-surface/60 px-4 py-1">
+                <ul>
                   {log.map((entry, i) => (
                     <LogRow
                       key={`${entry.createdAt}:${i}`}
@@ -448,9 +344,8 @@ export default function ModerationScreen({ onBack }: { onBack: () => void }) {
                   ))}
                 </ul>
               )}
-              <p className="mt-3 px-1 text-[12px] text-muted">
-                Every action is recorded and cannot be edited or deleted, including by the moderator
-                who took it.
+              <p className="t-small mt-4 text-muted">
+                Every action is kept for good. Nobody can edit or delete one, including whoever took it.
               </p>
             </>
           )}

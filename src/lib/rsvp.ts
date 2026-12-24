@@ -64,11 +64,3 @@ export function participation({
     windowRemainingMs,
   }
 }
-
-/** "23h" / "40m" / "closed" — how long invitees still have to answer. */
-export function formatWindow(remainingMs: number): string {
-  if (remainingMs <= 0) return 'closed'
-  const hours = Math.floor(remainingMs / 3_600_000)
-  if (hours >= 1) return `${hours}h`
-  return `${Math.max(1, Math.floor(remainingMs / 60_000))}m`
-}

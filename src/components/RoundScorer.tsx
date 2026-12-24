@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { memberWeightedScore, formatScore } from '../lib/scoring'
+import { memberWeightedScore } from '../lib/scoring'
 import type { CategoryScores } from '../lib/scoring'
 import {
   cancelSession,
@@ -10,7 +10,6 @@ import {
   fetchRoundGames,
   fetchSessionRsvps,
   fetchTermsAccepted,
-  posterUrl,
   respondToSession,
   revealSession,
   saveMyGenreRubric,
@@ -20,13 +19,20 @@ import {
 import type { GroupInfo, GroupRubricRow, MemberInfo, SessionInfo, SessionRubricEntry } from '../lib/api'
 import { splitRubricForMember } from '../lib/rubricCatalog'
 import { weightsFromRubric } from '../lib/mapping'
-import { participation, formatWindow } from '../lib/rsvp'
+import { participation } from '../lib/rsvp'
 import { clearScoreDraft, readScoreDraft, writeScoreDraft } from '../lib/scoreDraft'
-import { colorForMember } from '../lib/palette'
-import { Avatar } from './avatars'
-import { CtaButton, ExtraCategoryChips, ScoreSliderRow, fieldClass } from './ui'
+import { listNames as namesOf, timeLeft } from '../lib/nightWords'
+import { Ask } from './Ask'
+import { Action, CheckIcon, Chevron, CtaButton, ExtraCategoryChips, LockIcon, Problem, fieldClass } from './ui'
+import { LockBand, OneSentence, ScoringTop } from './ScoringParts'
+import { Mascot } from './Mascot'
+import { Who } from './Who'
+import { ScoreRows } from './ScoreRows'
+import { unscored, withScore } from '../lib/scoreCard'
+import { RoundLines } from './RoundLines'
+import { markKey } from '../lib/yardstick'
 import { CategoryLegend } from './CategoryLegend'
-import { LoadingCards, SuccessMark } from './Moments'
+import { LoadingCards } from './Moments'
 import { refreshRewards } from '../lib/rewardsStore'
 import { TAKE_MAX } from '../lib/roundGames'
 import { HouseRulesSheet } from './HouseRulesSheet'
@@ -34,6 +40,7 @@ import { GenrePrompt } from './GenrePrompt'
 import { GenreRubricSheet } from './GenreRubricSheet'
 import { genreDef, needsGenrePrompt, roundRowsFor } from '../lib/genres'
 import type { GenreKey } from '../lib/genres'
+import { saidWhy } from '../lib/saidWhy'
 
 interface RoundScorerProps {
   session: SessionInfo
@@ -45,22 +52,14 @@ interface RoundScorerProps {
   /** The server refused a Reveal this screen thought was ready: the member
    *  list here is probably behind (someone joined mid-round). */
   onRosterStale?: () => void
+  onBack: () => void
 }
-
-/** "Val", "Val and Vic", "Val, Vic and 2 more". */
-const listNames = (names: string[]) =>
-  names.length <= 1
-    ? (names[0] ?? '')
-    : names.length === 2
-      ? `${names[0]} and ${names[1]}`
-      : `${names[0]}, ${names[1]} and ${names.length - 2} more`
-
-/** Every category of the session's snapshot starts at the midpoint. */
-const defaultScores = (rubric: SessionRubricEntry[]): CategoryScores =>
-  Object.fromEntries(rubric.map((e) => [e.key, 5]))
 
 /** Where an error shows: by the control that raised it. */
 type ErrorSpot = 'load' | 'invite' | 'genre' | 'reveal' | 'card'
+
+/** Two names, then a count. */
+const listNames = (names: string[]) => namesOf(names, 2)
 
 /** Out of date the moment they lock again, so it stops showing then. */
 const WAITING_NOTE = 'Not everyone is in after all. Waiting on them again.'
@@ -68,14 +67,14 @@ const WAITING_NOTE = 'Not everyone is in after all. Waiting on them again.'
 // Keyed by round: a different round is a different card, so nothing of the
 // last one (sliders, lock, errors) can sit under the new title while it loads.
 export function RoundScorer(props: RoundScorerProps) {
-  return <RoundCard key={props.session.id} {...props} />
+  return <BlindCard key={props.session.id} {...props} />
 }
 
 // The live blind round: RSVP, sliders, one-liner (or, in a blind-takes round,
 // the take), lock, and the Reveal CTA.
 // Scores are real member_scores rows written through RLS; lock STATUS of
 // others comes from the session_lock_status helper (flags only).
-function RoundCard({ session, group, members, userId, onChanged, onRosterStale }: RoundScorerProps) {
+function BlindCard({ session, group, members, userId, onChanged, onRosterStale, onBack }: RoundScorerProps) {
   // Normie groups share one rubric, so nothing is an opt-in extra there.
   const isCasual = group.tasteMode === 'casual'
   // SessionPanel refetches the round on every realtime ping about ANY round
@@ -83,10 +82,14 @@ function RoundCard({ session, group, members, userId, onChanged, onRosterStale }
   // that identity (it used to re-run the loader and snap a card in progress
   // back to 5s), so the loader reads the snapshot by value.
   const rubricKey = JSON.stringify(session.rubric ?? [])
+  // Only what the viewer has actually scored. A row nobody touched is missing
+  // here, never a 5, and the card cannot lock while one is.
   const [scores, setScores] = useState<CategoryScores>({})
+  /** Opt-in extras switched on this visit, scored or not. */
+  const [added, setAdded] = useState<ReadonlySet<string>>(new Set())
   const [locked, setLocked] = useState(false)
   const [reviewLocked, setReviewLocked] = useState(false)
-  const lockConfirmation = useRef<HTMLDivElement>(null)
+  const lockConfirmation = useRef<HTMLHeadingElement>(null)
   const focusConfirmation = useRef(false)
   useEffect(() => {
     if (locked && focusConfirmation.current) {
@@ -126,7 +129,9 @@ function RoundCard({ session, group, members, userId, onChanged, onRosterStale }
   const roomSeq = useRef(0)
   // undefined = still loading; the split into core vs opt-in extras waits.
   const [myRows, setMyRows] = useState<GroupRubricRow[] | null | undefined>(undefined)
-  const [busy, setBusy] = useState(false)
+  /** What is being saved. Everything waits for it, and only its own button says so. */
+  const [doing, setDoing] = useState<'lock' | 'unlock' | 'answer' | 'reveal' | 'cancel' | null>(null)
+  const busy = doing !== null
   const [error, setError] = useState<{ at: ErrorSpot; text: string } | null>(null)
   // Two-step guards for the round's two irreversible actions.
   const [confirmReveal, setConfirmReveal] = useState(false)
@@ -181,11 +186,8 @@ function RoundCard({ session, group, members, userId, onChanged, onRosterStale }
       if (seededFor.current === session.id) return
       seededFor.current = session.id
       draftDirty.current = false
-      // Only YOUR core categories pre-seed at the midpoint; extras join the
-      // card when you add them (a drafted extra counts as added).
-      const { core } = splitRubricForMember(snapshot, rows, isCasual)
       const seed = {
-        scores: { ...defaultScores(core), ...mine?.scores },
+        scores: { ...mine?.scores } as CategoryScores,
         oneLiner: mine?.oneLiner ?? '',
         take: games?.myTake?.body ?? '',
       }
@@ -211,7 +213,7 @@ function RoundCard({ session, group, members, userId, onChanged, onRosterStale }
       // A refresh that fails leaves the room as it was, like the poll below.
       // Only a first load has nothing to fall back on.
       if (seededFor.current !== session.id) {
-        setError({ at: 'load', text: err instanceof Error ? err.message : 'Load failed' })
+        setError({ at: 'load', text: saidWhy(err, 'Your card could not load.') })
       }
     }
   }, [session.id, session.genre, rubricKey, blindTakes, group.id, isCasual, userId])
@@ -276,7 +278,7 @@ function RoundCard({ session, group, members, userId, onChanged, onRosterStale }
       setTermsOpen(true)
       return
     }
-    setBusy(true)
+    setDoing('lock')
     setError(null)
     try {
       // The take first: if it is refused (the wordlist, say), nothing locks.
@@ -293,18 +295,20 @@ function RoundCard({ session, group, members, userId, onChanged, onRosterStale }
       focusConfirmation.current = true
       setLocked(true)
       setReviewLocked(false)
+      // the card is gone from under your thumb: start the wait at its top
+      window.scrollTo(0, 0)
       const locks = await fetchLockStatus(session.id)
       roomSeq.current++
       setLockStatus(locks)
     } catch (err) {
-      setError({ at: 'card', text: err instanceof Error ? err.message : 'Could not lock in' })
+      setError({ at: 'card', text: saidWhy(err, 'Your card did not lock. Everything you set is still here.') })
     } finally {
-      setBusy(false)
+      setDoing(null)
     }
   }
 
   async function handleUnlock() {
-    setBusy(true)
+    setDoing('unlock')
     setError(null)
     try {
       // keep the row (you stay "in") but drop the lock so sliders re-open
@@ -314,9 +318,9 @@ function RoundCard({ session, group, members, userId, onChanged, onRosterStale }
       roomSeq.current++
       setLockStatus(locks)
     } catch (err) {
-      setError({ at: 'card', text: err instanceof Error ? err.message : 'Could not unlock' })
+      setError({ at: 'card', text: saidWhy(err, 'It did not unlock. Try again.') })
     } finally {
-      setBusy(false)
+      setDoing(null)
     }
   }
 
@@ -327,7 +331,7 @@ function RoundCard({ session, group, members, userId, onChanged, onRosterStale }
       await saveMyGenreRubric(userId, genre, null)
       setMyGenreRubrics((prev) => new Map(prev ?? []).set(genre, null))
     } catch (err) {
-      setError({ at: 'genre', text: err instanceof Error ? err.message : 'Could not save that' })
+      setError({ at: 'genre', text: saidWhy(err, 'That did not save. Try again.') })
     } finally {
       setGenreBusy(false)
     }
@@ -335,7 +339,7 @@ function RoundCard({ session, group, members, userId, onChanged, onRosterStale }
 
   // `at`: the invite card, or the lock button for "Sit this one out".
   async function handleRespond(status: 'in' | 'pass', at: ErrorSpot = 'invite') {
-    setBusy(true)
+    setDoing('answer')
     setError((e) => (e?.at === 'load' ? e : null))
     try {
       await respondToSession(session.id, userId, status)
@@ -344,16 +348,15 @@ function RoundCard({ session, group, members, userId, onChanged, onRosterStale }
       setRsvps(answers)
       setRsvpsKnown(true)
     } catch (err) {
-      setError({ at, text: err instanceof Error ? err.message : 'Could not save your answer' })
+      setError({ at, text: saidWhy(err, 'Your answer did not save. Try again.') })
     } finally {
-      setBusy(false)
+      setDoing(null)
     }
   }
 
   async function handleReveal() {
-    setBusy(true)
+    setDoing('reveal')
     setError((e) => (e?.at === 'load' ? e : null))
-    setConfirmReveal(false)
     try {
       await revealSession(session.id)
     } catch (err) {
@@ -371,22 +374,27 @@ function RoundCard({ session, group, members, userId, onChanged, onRosterStale }
         setRsvpsKnown(true)
       }
       const refused = err instanceof Error && err.message.includes('not authorised')
-      if (refused) onRosterStale?.()
+      if (refused) {
+        // the question named who was missing, and that has changed
+        setConfirmReveal(false)
+        onRosterStale?.()
+      }
       setError({ at: 'reveal', text: refused ? WAITING_NOTE : 'Could not reveal. Try again.' })
-      setBusy(false)
+      setDoing(null)
       return
     }
     void refreshRewards(userId) // the reveal pays the night's locked cards
     // The panel flips to the Reveal in place. If its reload fails this card
     // stays up, so free its controls rather than sit on "Revealing…".
     await Promise.resolve(onChanged()).catch(() => {})
-    setBusy(false)
+    setConfirmReveal(false)
+    setDoing(null)
   }
 
   // Call off a round started by mistake. Deletes it and every scorecard on
   // it; realtime carries the delete to everyone else's panel.
   async function handleCancel() {
-    setBusy(true)
+    setDoing('cancel')
     setError((e) => (e?.at === 'load' ? e : null))
     try {
       await cancelSession(session.id)
@@ -394,19 +402,30 @@ function RoundCard({ session, group, members, userId, onChanged, onRosterStale }
       // the panel falls back to "start a round"; if that reload fails, the
       // card must not stay frozen
       await Promise.resolve(onChanged()).catch(() => {})
-      setBusy(false)
+      setDoing(null)
     } catch (err) {
       setError({
         at: 'card',
-        text: err instanceof Error ? err.message : 'Could not call off the round',
+        text: saidWhy(err, 'The round could not be called off. Try again.'),
       })
-      setBusy(false)
+      setDoing(null)
     }
   }
 
   const rubric = session.rubric ?? []
   const weights = weightsFromRubric(rubric)
-  const weighted = rubric.length > 0 ? memberWeightedScore(scores, weights) : null
+  // Your rows on this card: your core categories, plus the extras you added.
+  const split = splitRubricForMember(rubric, myRows ?? null, isCasual)
+  const extraOn = (key: string) => scores[key] !== undefined || added.has(key)
+  const entries = [...split.core, ...split.extras.filter((e) => extraOn(e.key))]
+  const left = unscored(entries, scores)
+  const weighted = Object.keys(scores).length > 0 ? memberWeightedScore(scores, weights) : null
+  const titleKey = markKey({
+    titleId: session.titleId,
+    tmdbId: session.titleTmdbId,
+    mediaType: session.mediaType,
+    part: session.titlePart,
+  })
   const lockedIds = new Set(lockStatus.filter((l) => l.locked).map((l) => l.memberId))
   // Every round is an invite: members answer in/pass; unanswered invites
   // expire after 24h; scoring always counts as in. Only solo groups skip it.
@@ -469,17 +488,19 @@ function RoundCard({ session, group, members, userId, onChanged, onRosterStale }
   ])
   // For everyone who cannot go without the holdouts: who can.
   const hostCall = isHost ? '' : ` Until then the Reveal is ${hostNames || 'the host'}'s call.`
-  const sealedLine = !rosterReady
-    ? 'Checking who is in.'
+  const waitingNames = listNames((waiting.length > 0 ? waiting : invited).map((m) => m.displayName))
+  const [sealedHead, sealedLine] = !rosterReady
+    ? ['Sealed.', 'Checking who is in.']
     : onlyCard
-      ? 'Yours is the only card. Reveal it when you like.'
+      ? ['Sealed.', 'Yours is the only card. Reveal it when you like.']
       : allIn
-        ? 'Every card is in. Drop the scores when the room is ready.'
+        ? ['Every card is in.', 'Reveal them when the room is ready.']
         : waiting.length > 0
-          ? `Waiting for ${listNames(waiting.map((m) => m.displayName))} to lock in.${hostCall}`
-          : `${listNames(invited.map((m) => m.displayName))} ${invited.length === 1 ? 'has' : 'have'} not answered yet.${
-              isHost && !revealQuorum ? ' The Reveal needs a second card.' : hostCall
-            }`
+          ? [`Sealed. Now we wait for ${waitingNames}.`, `Nobody sees a score until the Reveal.${hostCall}`]
+          : [
+              `Sealed. Now we wait for ${waitingNames}.`,
+              `No answer to the invite yet.${isHost && !revealQuorum ? ' The Reveal needs a second card.' : hostCall}`,
+            ]
   // Shown by the Reveal control.
   const revealNote = error?.at === 'reveal' ? error.text : null
   // Everyone a Reveal now would go without, the viewer as "you".
@@ -495,13 +516,8 @@ function RoundCard({ session, group, members, userId, onChanged, onRosterStale }
     <>
       {canReveal && allIn && (
         // Nobody is left out, so there is nothing to confirm: one tap.
-        <CtaButton
-          tone="teal"
-          onClick={() => void handleReveal()}
-          disabled={busy}
-          className="mt-4 w-full py-3.5 text-[14px]"
-        >
-          {busy ? 'Revealing…' : 'Reveal the scores'}
+        <CtaButton bleed arrow onClick={() => void handleReveal()} disabled={busy} className="mt-6">
+          {doing === 'reveal' ? 'Revealing…' : 'Reveal the scores'}
         </CtaButton>
       )}
       {canReveal &&
@@ -509,492 +525,300 @@ function RoundCard({ session, group, members, userId, onChanged, onRosterStale }
         // Going without someone is the one reveal that costs anything, so it
         // is the one that asks first, and it names them.
         (confirmReveal ? (
-          <div className="mt-4 border-t border-teal/20 pt-4">
-            <p className="text-[13px] font-semibold leading-snug text-teal">
-              Reveal without {withoutNames}?
-            </p>
-            <p className="mt-1.5 text-[12px] leading-snug text-muted">
-              Anyone left out can still score after, blind until they lock in. The round
-              cannot go back to blind.
-            </p>
-            <div className="mt-3 flex items-center gap-2">
-              <button
-                type="button"
-                onClick={() => setConfirmReveal(false)}
-                className="min-h-11 flex-1 rounded-full border border-line text-[13px] font-semibold text-muted transition-colors hover:text-text"
-              >
-                Wait
-              </button>
-              <CtaButton
-                tone="teal"
-                onClick={() => void handleReveal()}
-                disabled={busy}
-                className="min-h-11 flex-1 text-[13px]"
-              >
-                {busy ? 'Revealing…' : 'Reveal now'}
-              </CtaButton>
-            </div>
+          <div className="mt-6">
+            <Ask
+              question={`Reveal without ${withoutNames}?`}
+              note="Anyone left out can still score after, blind until they lock in. The round cannot go back to blind."
+              tone="main"
+              yes="Reveal now"
+              no="Wait"
+              busy={busy}
+              busyLabel={doing === 'reveal' ? 'Revealing…' : 'Reveal now'}
+              onYes={() => void handleReveal()}
+              onNo={() => setConfirmReveal(false)}
+            />
           </div>
         ) : (
-          <button
-            type="button"
-            onClick={() => setConfirmReveal(true)}
-            disabled={busy}
-            className="mt-4 min-h-11 w-full rounded-full border border-teal/40 px-4 text-[13px] font-semibold text-teal transition-colors hover:bg-teal/10 disabled:opacity-60"
-          >
+          <Action onClick={() => setConfirmReveal(true)} disabled={busy} className="mt-4">
             Reveal without {holdouts.length <= 2 ? withoutNames : 'waiting'}
-          </button>
+          </Action>
         ))}
-      {revealNote && (
-        <p role="alert" className="mt-3 text-[13px] leading-snug text-coral">
-          {revealNote}
-        </p>
-      )}
+      {revealNote && <Problem className="bleed-x mt-3">{revealNote}</Problem>}
     </>
   )
 
+  const cardProblem = error?.at === 'card' && <Problem className="bleed-x mt-0.5">{error.text}</Problem>
+  const lockedList = members.filter((m) => lockedIds.has(m.userId)).map((m) => m.userId)
+  const outList = holdouts.map((m) => m.userId)
+
   return (
     <>
-      {/* ---- round invite (groups of 3+) ---- */}
-      {showRsvps && myPart === 'invited' && !locked && (
-        <section className="mp-rise mp-card mb-4 rounded-[26px] border border-teal/20 p-5">
-          <p className="text-[14px] font-semibold leading-snug">In for this one?</p>
-          <p className="mt-1 text-[13px] leading-snug text-muted">
-            {session.titleName}: answers close in {formatWindow(part.windowRemainingMs)}; no
-            answer counts as a pass. You can always jump in later.
-          </p>
-          <div className="mt-3 flex items-center gap-2">
-            <CtaButton
-              tone="teal"
-              disabled={busy}
-              onClick={() => void handleRespond('in')}
-              className="flex-1 py-2.5 text-[13px]"
-            >
-              I'm in
-            </CtaButton>
-            <button
-              type="button"
-              disabled={busy}
-              onClick={() => void handleRespond('pass')}
-              className="flex-1 rounded-full border border-line py-2.5 text-[13px] font-semibold text-muted transition-colors hover:text-text disabled:opacity-60"
-            >
-              Pass
-            </button>
-          </div>
-          {error?.at === 'invite' && (
-            <p role="alert" className="mt-3 text-[13px] leading-snug text-coral">
-              {error.text}
-            </p>
-          )}
-        </section>
-      )}
-      {showRsvps && myPart === 'passed' && !locked && (
-        <section className="mp-rise mb-4 rounded-2xl border border-line bg-surface-2 px-4 py-3">
-          <p className="text-[13px] leading-snug text-muted">
-            You passed on this one. Score it below anytime to jump back in.
-          </p>
-        </section>
-      )}
+      <ScoringTop
+        title={session.titleName}
+        tmdbId={session.titleTmdbId}
+        mediaType={session.mediaType}
+        posterPath={session.posterPath}
+        members={members}
+        userId={userId}
+        running={weighted}
+        set={entries.length - left.length}
+        total={myRows === undefined ? 0 : entries.length}
+        onBack={onBack}
+      />
 
-      {/* ---- Title being scored ---- */}
-      <section className="mp-rise mp-card rounded-[26px] p-6">
-        <div className="flex items-start gap-4">
-          <div
-            aria-hidden
-            className="relative grid h-[84px] w-14 shrink-0 place-items-center overflow-hidden rounded-xl font-display text-2xl font-semibold text-bg"
-            style={{ backgroundImage: 'linear-gradient(160deg, #51C5BE, #3E7CB8)' }}
-          >
-            {session.posterPath ? (
-              <img
-                src={posterUrl(session.posterPath)}
-                alt=""
-                className="absolute inset-0 h-full w-full object-cover"
-              />
-            ) : (
-              session.titleName.charAt(0)
-            )}
-            <span className="mp-poster-grain" />
-          </div>
-          <div className="min-w-0 flex-1">
-            <div className="flex items-center justify-between gap-2">
-              <p className="font-mono text-[10px] uppercase tracking-[0.2em] text-muted">
-                Now scoring: {session.mediaType === 'movie' ? 'Film' : 'TV'}
-                {session.titleYear ? ` ${session.titleYear}` : ''}
-              </p>
-              <span className="flex shrink-0 items-center gap-1.5 rounded-full border border-gold/30 bg-gold/10 px-2.5 py-1 font-mono text-[10px] font-semibold uppercase tracking-wide text-gold">
-                <span className="h-1.5 w-1.5 rounded-full bg-gold" />
-                Blind
-              </span>
-            </div>
-            <h2 className="mt-1.5 font-display text-[27px] font-semibold leading-[1.05]">
-              {session.titleName}
-            </h2>
-            {session.genre && (
-              <p className="mt-1 font-mono text-[10px] uppercase tracking-[0.14em] text-muted">
-                Scored as {genreDef(session.genre).label}
-              </p>
-            )}
-          </div>
-        </div>
-
-        <div className="mt-5 flex items-end justify-between border-t border-line/60 pt-4">
-          <div>
-            <span className="tabular font-display text-[44px] font-semibold leading-none text-gold">
-              {formatScore(weighted)}
-            </span>
-            <p className="mt-1.5 font-mono text-[10px] font-bold uppercase tracking-[0.3em] text-gold">
-              Your weighted
-            </p>
-          </div>
-          <div className="mb-1 flex flex-col items-end gap-1.5">
-            <div className="flex -space-x-1.5">
-              {members
-                .filter((m) => lockedIds.has(m.userId))
-                .map((m) => (
-                  <span
-                    key={m.userId}
-                    title={m.displayName}
-                    className="rounded-full border-2 border-surface"
-                  >
-                    <Avatar
-                      avatarKey={m.avatarKey}
-                      displayName={m.displayName}
-                      color={colorForMember(members, m.userId)}
-                      size={22}
-                    />
-                  </span>
-                ))}
-            </div>
-            {Math.max(inIds.size, lockedIds.size) > 0 && (
-              <p className="font-mono text-[10px] uppercase tracking-[0.14em] text-muted">
-                {lockedIds.size}/{Math.max(inIds.size, lockedIds.size)} locked
-              </p>
-            )}
-            {showRsvps && (part.passedIds.length > 0 || part.invitedIds.length > 0) && (
-              <p className="font-mono text-[9px] uppercase tracking-[0.12em] text-muted">
-                {part.passedIds.length > 0 ? `${part.passedIds.length} passed` : ''}
-                {part.passedIds.length > 0 && part.invitedIds.length > 0 ? ', ' : ''}
-                {part.invitedIds.length > 0 ? `${part.invitedIds.length} invited` : ''}
-              </p>
-            )}
-          </div>
-        </div>
-      </section>
-
-      {/* ---- sealed: the wait, and the Reveal the moment it can happen. It
-           sits right under the title so the round's one big button is never
-           below the fold (it used to trail the whole lock section). ---- */}
-      {/* A host with no locked card (sat it out, or has not scored yet) can
-          still drop the scores. Without this the room read "the Reveal is
-          Ana's call" while Ana had nothing to tap. */}
-      {!locked && canReveal && (
-        <section className="mp-rise mt-3 rounded-[22px] border border-teal/30 bg-teal/10 p-5">
-          <h3 className="font-display text-[19px] font-semibold leading-tight text-teal">
-            {allIn
-              ? 'Every card is in.'
-              : `${lockedCount} ${lockedCount === 1 ? 'card is' : 'cards are'} locked.`}
-          </h3>
-          <p className="mt-1.5 text-[13px] leading-relaxed text-muted">
-            {allIn
-              ? 'You sat this one out. The scores are yours to drop.'
-              : 'The Reveal is your call: score first, or go without the cards still out.'}
+      {/* ---- sealed: the wait, and the Reveal the moment it can happen ---- */}
+      {locked && (
+        <div className="mp-rise">
+          <Mascot className="mt-8 w-[196px]" />
+          <h2 ref={lockConfirmation} tabIndex={-1} className="t-h1 mt-5 outline-none" style={{ fontSize: 50 }}>
+            {sealedHead}
+          </h2>
+          <p role="status" className="t-body mt-3">
+            {sealedLine}
           </p>
           {revealControls}
-        </section>
-      )}
-
-      {locked && (
-        <>
-          <section className="mp-rise mt-3 rounded-[22px] border border-teal/30 bg-teal/10 p-5">
-            <div
-              ref={lockConfirmation}
-              tabIndex={-1}
-              role="status"
-              className="flex items-start gap-4 outline-none"
-            >
-              <SuccessMark />
-              <div className="min-w-0">
-                <h3 className="font-display text-[22px] font-semibold leading-tight text-teal">
-                  {allIn && !onlyCard ? 'Everyone is locked in.' : 'Your scores are sealed.'}
-                </h3>
-                <p className="mt-1.5 text-[13px] leading-relaxed text-muted">{sealedLine}</p>
-              </div>
-            </div>
-            {revealControls}
-          </section>
-          {error?.at === 'card' && (
-            <p role="alert" className="mt-3 px-2 text-[13px] leading-snug text-coral">
-              {error.text}
-            </p>
-          )}
-          <div className="mt-2 grid grid-cols-2 gap-2">
-            <button
-              type="button"
-              onClick={() => setReviewLocked((open) => !open)}
-              aria-expanded={reviewLocked}
-              aria-controls="my-locked-scorecard"
-              className="min-h-11 rounded-full border border-line px-3 text-[12px] font-semibold text-muted transition-colors hover:text-text"
-            >
-              {reviewLocked ? 'Hide my scorecard' : 'Review my scorecard'}
-            </button>
-            <button
-              type="button"
-              onClick={() => void handleUnlock()}
-              disabled={busy}
-              className="min-h-11 rounded-full border border-line px-3 text-[12px] font-semibold text-muted transition-colors hover:text-text disabled:opacity-60"
-            >
-              {busy ? 'Working…' : 'Unlock to change'}
-            </button>
-          </div>
-        </>
-      )}
-      <div id="my-locked-scorecard" hidden={locked && !reviewLocked}>
-      {/* ---- the once-per-genre question (never Normies, never mid-lock) ---- */}
-      {!locked && needsGenrePrompt(session.genre, myGenreRubrics, isCasual) && (
-        <div className="mp-rise mt-4">
-          <GenrePrompt
-            genre={session.genre}
-            where="round"
-            busy={genreBusy}
-            onKeepStandard={() => session.genre && void keepStandardGenre(session.genre)}
-            onMakeOwn={() => setGenreSheet(true)}
+          <RoundLines
+            sessionId={session.id}
+            mediaType={session.mediaType}
+            createdAt={session.createdAt}
+            members={members}
+            userId={userId}
+            revealed={false}
           />
-          {error?.at === 'genre' && (
-            <p role="alert" className="mt-2 px-2 text-[13px] leading-snug text-coral">
-              {error.text}
-            </p>
-          )}
+          <div className="mt-6">
+            <Action onClick={() => void handleUnlock()} disabled={busy} icon={<LockIcon size={22} />}>
+              {doing === 'unlock' ? 'Unlocking…' : 'Unlock it and change something'}
+            </Action>
+            <Action
+              expanded={reviewLocked}
+              icon={<Chevron open={reviewLocked} />}
+              onClick={() => setReviewLocked((open) => !open)}
+            >
+              {reviewLocked ? 'Hide my card' : 'Look at my card'}
+            </Action>
+          </div>
+          {cardProblem}
         </div>
       )}
-      {genreNote && (
-        <p role="status" className="mp-rise mt-3 px-2 text-[13px] leading-snug text-gold">
-          {genreNote}
-        </p>
-      )}
 
-      {/* ---- The category sliders: your core + the extras you added ---- */}
-      <section className="mp-rise mt-4" style={{ animationDelay: '80ms' }}>
-        <p className="mb-2 px-1 text-[13px] leading-snug text-muted">
-          Score each part for what it's trying to be.
-        </p>
-        <CategoryLegend entries={rubric} className="mb-3 px-2" />
-        {myRows === undefined && error?.at === 'load' ? (
-          // A first load that failed used to leave the skeleton up for good.
-          <div className="py-6 text-center">
-            <p role="alert" className="text-[13px] leading-snug text-coral">
-              {error.text}
-            </p>
-            <button
-              type="button"
-              onClick={() => {
+      <div hidden={locked && !reviewLocked} className={locked ? 'pb-6' : ''}>
+        {/* ---- your rows: your own categories, plus the extras you added ---- */}
+        {myRows === undefined ? (
+          error?.at === 'load' ? (
+            // A first load that failed used to leave the skeleton up for good.
+            <Problem
+              className="bleed-x"
+              onRetry={() => {
                 setError(null)
                 void load()
               }}
-              className="mt-3 min-h-11 rounded-full border border-line px-5 text-[12px] font-semibold text-muted transition-colors hover:text-text"
             >
-              Try again
-            </button>
-          </div>
-        ) : myRows === undefined ? (
-          <LoadingCards label="Loading your rubric…" />
+              {error.text}
+            </Problem>
+          ) : (
+            <div className="pt-6">
+              <LoadingCards label="Getting your card ready…" />
+            </div>
+          )
         ) : (
-          (() => {
-            const { core, extras } = splitRubricForMember(rubric, myRows, isCasual)
-            const sliderEntries = [
-              ...core,
-              ...extras.filter((e) => scores[e.key] !== undefined),
-            ]
-            // Shares of the card as it stands: a skipped extra's weight is out
-            // of the total, the way memberWeightedScore leaves it out.
-            const weightTotal = sliderEntries.reduce((sum, e) => sum + e.weight, 0)
-            return (
-              <>
-                <div className="mp-card rounded-[26px] px-5 py-1">
-                  {sliderEntries.map((entry, i) => (
-                    <ScoreSliderRow
-                      key={entry.key}
-                      className={`py-4 ${i > 0 ? 'border-t border-line/50' : ''}`}
-                      label={entry.label}
-                      sub={
-                        <p className="mt-0.5 font-mono text-[10px] text-muted">
-                          weight{' '}
-                          {weightTotal > 0 ? Math.round((entry.weight / weightTotal) * 100) : 0}
-                          %
-                        </p>
-                      }
-                      value={scores[entry.key] ?? 5}
-                      disabled={locked || busy || myRows === undefined}
-                      onChange={(v) => {
-                        draftDirty.current = true
-                        setScores((prev) => ({ ...prev, [entry.key]: v }))
-                      }}
-                    />
-                  ))}
-                </div>
-                <ExtraCategoryChips
-                  extras={extras}
-                  isOn={(key) => scores[key] !== undefined}
-                  disabled={locked || busy || myRows === undefined}
-                  onToggle={(key) => {
-                    draftDirty.current = true
-                    setScores((prev) => {
-                      if (prev[key] !== undefined) {
-                        const next = { ...prev }
-                        delete next[key]
-                        return next
-                      }
-                      return { ...prev, [key]: 5 }
-                    })
-                  }}
-                  className="mt-3 px-1"
-                />
-              </>
-            )
-          })()
-        )}
-      </section>
+          <>
+            <ScoreRows
+              entries={entries}
+              scores={scores}
+              showWeights={!isCasual}
+              disabled={locked || busy}
+              userId={userId}
+              titleKey={titleKey}
+              onScore={(key, v) => {
+                draftDirty.current = true
+                setScores((prev) => withScore(prev, key, v))
+              }}
+            />
 
-      {/* ---- The words on the card: a blind take (the group votes on the
-           best), a pointer to the after-reveal vote, or the one-liner.
-           All sealed with the scores, all dropped at the reveal. ---- */}
-      {blindTakes ? (
-        <section className="mp-rise mt-4" style={{ animationDelay: '120ms' }}>
-          <label
-            htmlFor="rate-take"
-            className="mb-1.5 block px-2 font-mono text-[10px] uppercase tracking-[0.14em] text-gold"
-          >
-            Your take
-          </label>
-          <textarea
-            id="rate-take"
-            rows={3}
-            maxLength={TAKE_MAX}
-            value={take}
-            disabled={locked || busy || myRows === undefined}
-            onChange={(e) => {
-              draftDirty.current = true
-              setTake(e.target.value)
-            }}
-            placeholder="What's your take? The group votes on the best one after the reveal."
-            className={`${fieldClass} resize-none leading-snug disabled:opacity-60`}
-          />
-          <p className="tabular mt-1 px-2 text-right font-mono text-[10px] text-muted">
-            {take.length}/{TAKE_MAX}
-          </p>
-        </section>
-      ) : session.takesMode === 'after' ? (
-        <p className="mp-rise mt-4 px-2 text-[13px] leading-snug text-muted" style={{ animationDelay: '120ms' }}>
-          This round has a best-take vote. Write yours once the scores are out.
-        </p>
-      ) : (
-        <section className="mp-rise mt-4" style={{ animationDelay: '120ms' }}>
-          <label
-            htmlFor="rate-one-liner"
-            className="mb-1.5 block px-2 font-mono text-[10px] uppercase tracking-[0.14em] text-muted"
-          >
-            Your one-liner
-          </label>
-          <input
-            id="rate-one-liner"
-            type="text"
-            maxLength={140}
-            value={oneLiner}
-            disabled={locked || busy || myRows === undefined}
-            onChange={(e) => {
-              draftDirty.current = true
-              setOneLiner(e.target.value)
-            }}
-            placeholder="In one sentence, what was it about? (optional)"
-            className={`${fieldClass} disabled:opacity-60`}
-          />
-        </section>
-      )}
+            {/* The words on the card: a blind take (the group votes on the
+                best), a pointer to the after-reveal vote, or the one sentence.
+                All sealed with the scores, all dropped at the Reveal. */}
+            {blindTakes ? (
+              <div className="mt-6">
+                <label htmlFor="rate-take" className="t-h3 mb-3 block">
+                  Your take
+                </label>
+                <textarea
+                  id="rate-take"
+                  rows={3}
+                  maxLength={TAKE_MAX}
+                  value={take}
+                  disabled={locked || busy}
+                  onChange={(e) => {
+                    draftDirty.current = true
+                    setTake(e.target.value)
+                  }}
+                  placeholder="Sealed with your scores. The group votes on the best one after the Reveal."
+                  className={`${fieldClass} resize-none`}
+                />
+                <p className="t-small mt-1.5 text-right text-muted">
+                  {take.length}/{TAKE_MAX}
+                </p>
+              </div>
+            ) : session.takesMode === 'after' ? (
+              <p className="t-body py-4 text-muted">
+                This round has a best-take vote. Write yours once the scores are out.
+              </p>
+            ) : (
+              <OneSentence
+                id="rate-one-liner"
+                value={oneLiner}
+                disabled={locked || busy}
+                onChange={(v) => {
+                  draftDirty.current = true
+                  setOneLiner(v)
+                }}
+              />
+            )}
+
+            <ExtraCategoryChips
+              extras={split.extras}
+              isOn={extraOn}
+              disabled={locked || busy}
+              onToggle={(key) => {
+                draftDirty.current = true
+                const on = extraOn(key)
+                setAdded((prev) => {
+                  const next = new Set(prev)
+                  if (on) next.delete(key)
+                  else next.add(key)
+                  return next
+                })
+                if (on) {
+                  setScores((prev) => {
+                    const next = { ...prev }
+                    delete next[key]
+                    return next
+                  })
+                }
+              }}
+              className="py-7"
+            />
+          </>
+        )}
       </div>
 
-      {/* ---- Blind note + lock in (the sealed state lives up top) ---- */}
       {!locked && (
-        <section className="mp-rise mt-4" style={{ animationDelay: '160ms' }}>
-          <div className="flex items-center gap-2.5 px-2">
-            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" className="shrink-0 text-muted" aria-hidden>
-              <rect x="4" y="10" width="16" height="11" rx="2.5" />
-              <path d="M8 10V7a4 4 0 0 1 8 0v3" />
-            </svg>
-            <p className="text-[13px] leading-snug text-muted">
-              {lastCard
-                ? 'Everyone else is locked in. Yours is the last card.'
-                : 'Everything on your card stays hidden from the group until the reveal.'}
-            </p>
+        <>
+          {cardProblem}
+          {myRows !== undefined && (
+            <LockBand left={left} disabled={busy} onLock={() => void handleLockIn()}>
+              {doing === 'lock' ? 'Locking…' : 'Lock it in'}
+            </LockBand>
+          )}
+
+          {/* ---- Everything that is not a score waits under the lock. ---- */}
+          <div className="pt-8">
+            {lastCard && <p className="t-h3 mb-3">Yours is the last card.</p>}
+            <Who ids={lockedList} members={members} userId={userId} locked />
+            {members.length > 1 && !lastCard && (
+              <Who ids={outList} members={members} userId={userId} locked={false} className={lockedList.length > 0 ? 'mt-2' : ''} />
+            )}
+
+            {/* A host with no locked card (sat it out, or has not scored yet)
+                can still drop the scores. Without this the room read "the
+                Reveal is Ana's call" while Ana had nothing to tap. */}
+            {canReveal && (
+              <section className={allIn ? 'mt-8' : 'mt-4'}>
+                {allIn && (
+                  <>
+                    <h3 className="t-h3">Every card is in.</h3>
+                    <p className="t-body mt-1.5 text-muted">You sat this one out. The scores are yours to drop.</p>
+                  </>
+                )}
+                {revealControls}
+              </section>
+            )}
+
+            {/* ---- the invite (scoring is itself a yes) ---- */}
+            {showRsvps && myPart === 'invited' && (
+              <section className="mt-8">
+                <h3 className="t-h3">Not seen it yet?</h3>
+                <p className="t-body mb-4 mt-1.5 text-muted">
+                  Say you are in and the group waits for you. No answer in {timeLeft(part.windowRemainingMs)} counts as a
+                  pass, and you can always score it later.
+                </p>
+                <div className="bleed-x flex gap-0.5">
+                  <CtaButton tone="quiet" disabled={busy} onClick={() => void handleRespond('in')}>
+                    I'm in
+                  </CtaButton>
+                  <CtaButton tone="quiet" disabled={busy} onClick={() => void handleRespond('pass')}>
+                    Pass
+                  </CtaButton>
+                </div>
+              </section>
+            )}
+            {showRsvps && myPart === 'passed' && (
+              <p className="t-body mt-6 text-muted">You passed on this one. Score it and you are back in.</p>
+            )}
+            {inByAnswerOnly && (
+              <Action onClick={() => void handleRespond('pass', 'invite')} disabled={busy} icon={null} className="mt-4">
+                Sit this one out
+              </Action>
+            )}
+            {error?.at === 'invite' && <Problem className="bleed-x mt-3">{error.text}</Problem>}
           </div>
 
-          {error?.at === 'card' && (
-            <p role="alert" className="mt-3 px-2 text-[13px] leading-snug text-coral">
-              {error.text}
-            </p>
+          {/* ---- the once-per-genre question (never Normies, never mid-lock) ---- */}
+          {needsGenrePrompt(session.genre, myGenreRubrics, isCasual) && (
+            <div className="mt-8">
+              <GenrePrompt
+                genre={session.genre}
+                where="round"
+                busy={genreBusy}
+                onKeepStandard={() => session.genre && void keepStandardGenre(session.genre)}
+                onMakeOwn={() => setGenreSheet(true)}
+              />
+              {error?.at === 'genre' && <Problem className="bleed-x mt-3">{error.text}</Problem>}
+            </div>
           )}
-
-          <CtaButton
-            onClick={() => void handleLockIn()}
-            disabled={busy || Object.keys(scores).length === 0}
-            className="mt-4 w-full py-3.5 text-[14px]"
-          >
-            {busy ? 'Locking…' : 'Lock in your scores'}
-          </CtaButton>
-          {inByAnswerOnly && (
-            <button
-              type="button"
-              onClick={() => void handleRespond('pass', 'card')}
-              disabled={busy}
-              className="mt-2 min-h-11 w-full rounded-full border border-line px-4 text-[13px] font-semibold text-muted transition-colors hover:text-text disabled:opacity-60"
-            >
-              Sit this one out
-            </button>
-          )}
-        </section>
+        </>
+      )}
+      {genreNote && (
+        <p role="status" className="t-body mt-6 flex items-start gap-2.5">
+          <CheckIcon /> {genreNote}
+        </p>
       )}
 
-      {/* The way out of a mistaken round. Without this the group is stuck:
-          no other round can start while one is blind, and the only other
-          exit is a reveal, which needs two locked scorecards. */}
-      {isHost &&
-        (confirmCancel ? (
-          <div className="mt-3 rounded-2xl border border-coral/30 bg-coral/5 p-4">
-            <p className="text-[13px] font-semibold leading-snug text-coral">
-              Call off this round?
-            </p>
-            <p className="mt-1.5 text-[12px] leading-snug text-muted">
-              {lockedCount > 0
-                ? `${lockedCount} ${lockedCount === 1 ? 'person has' : 'people have'} already scored. Cancelling throws ${lockedCount === 1 ? 'that scorecard' : 'those scorecards'} away.`
-                : 'The round disappears for everyone and nothing is kept.'}{' '}
-              Then anyone can start a different one.
-            </p>
-            <div className="mt-3 flex items-center gap-2">
-              <button
-                type="button"
-                onClick={() => setConfirmCancel(false)}
-                className="min-h-11 flex-1 rounded-full border border-line text-[13px] font-semibold text-muted transition-colors hover:text-text"
-              >
-                Keep it
-              </button>
-              <button
-                type="button"
-                onClick={() => void handleCancel()}
-                disabled={busy}
-                className="min-h-11 flex-1 rounded-full bg-coral/90 text-[13px] font-bold text-bg transition-transform active:scale-[0.98] disabled:opacity-60"
-              >
-                {busy ? 'Calling it off…' : 'Call it off'}
-              </button>
+      <div className="mt-6">
+        <CategoryLegend
+          entries={rubric}
+          note={session.genre ? `Scored as ${genreDef(session.genre).label}.` : undefined}
+        />
+
+        {/* The way out of a mistaken round. Without this the group is stuck:
+            no other round can start while one is blind, and the only other
+            exit is a reveal, which needs two locked scorecards. */}
+        {isHost &&
+          (confirmCancel ? (
+            <div className="mt-4">
+              <Ask
+                question="Call off this round?"
+                note={`${
+                  lockedCount > 0
+                    ? `${lockedCount} ${lockedCount === 1 ? 'person has' : 'people have'} already scored. Calling it off throws ${lockedCount === 1 ? 'that card' : 'those cards'} away.`
+                    : 'The round disappears for everyone and nothing is kept.'
+                } Then anyone can start a different one.`}
+                yes="Call it off"
+                no="Keep it"
+                busy={busy}
+                busyLabel={doing === 'cancel' ? 'Calling it off…' : 'Call it off'}
+                onYes={() => void handleCancel()}
+                onNo={() => setConfirmCancel(false)}
+              />
+              {cardProblem}
             </div>
-          </div>
-        ) : (
-          <button
-            type="button"
-            onClick={() => setConfirmCancel(true)}
-            disabled={busy}
-            className="mt-3 min-h-11 w-full rounded-full px-4 text-[12px] font-semibold text-muted transition-colors hover:text-coral disabled:opacity-50"
-          >
-            Wrong title? Call off this round
-          </button>
-        ))}
+          ) : (
+            <Action onClick={() => setConfirmCancel(true)} disabled={busy} icon={null}>
+              Wrong film? Call off this round
+            </Action>
+          ))}
+      </div>
 
       {genreSheet && session.genre && (
         <GenreRubricSheet

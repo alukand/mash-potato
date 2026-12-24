@@ -1,21 +1,54 @@
 # Mash Potato — DESIGN.md
 
-last-verified: 2026-12-04
+last-verified: 2026-12-24
 register: product (mobile app UI; design serves the task)
 
 The audience scene: a friend group on their couches, phones in hand, scoring a
-movie blind and waiting for the Reveal to drop. Dark theme is scene-driven
-(evening, living-room light, next to a playing TV), not a category reflex.
+movie blind and waiting for the Reveal to drop.
 
-## Locked identity (do not renegotiate)
+## House Lights (the look, chosen by the owner 2026-12-23)
 
-- One Mashed score per title, ALWAYS teal, always labelled "Mashed".
-- Personal/weighted numbers are gold; low scores and divergence are coral.
-- Score ramp 1→10 coral→gold→lime lives in `src/lib/scoreColor.ts` (with
-  `scoreWord`: brutal / rough / fine / great / all-timer anchors).
-- The blind Reveal and disagreement-as-headline (most united + most contested
-  category, per-category outlier) are the product's moat.
-- Single ~480px mobile column, floating pill bottom nav.
+The film brings the colour and the app keeps quiet. The page stays dim while
+you score blind, and the lights come up at the Reveal. This replaced the dark
+aubergine look with gold, teal and coral, hairline cards, pills and mono
+micro-labels, which the owner called vibecoded.
+
+1. **One film, two grounds.** Every page takes one hue from one poster. Lights
+   DOWN is that hue dim, with light words. Lights UP is the same hue at full,
+   with ink words. Nothing else on the page is coloured except people, groups,
+   posters and the mascot.
+2. **Up means revealed.** A lit ground is only ever a revealed night, or a block
+   that quotes one (last night on Home, a row in the log). Blind, browsing,
+   chat and settings are dim. If it is lit, somebody has seen the scores.
+3. **Every score is a band of light**, as long as the number. Tap or drag
+   anywhere on the row.
+4. **Dark means split.** On a lit page the only dark shapes are where someone
+   broke away.
+5. **A number with a face is a person** (medium weight). **A number alone is
+   Mashed** (black weight), and it always has the word Mashed beside it.
+6. **Bands, not cards.** Flat, square, edge to edge, one colour each. No
+   borders, no shadows, no gradients, no rounded corners, no box in a box.
+   People are the only circles.
+7. **Light is yours.** Where your number and someone else's could be confused,
+   yours is the accent and theirs is ink: the chip on a poster, a row in a chat,
+   the two ends of a band. The chip stands at the poster's top left.
+
+### Which film
+
+- A night, its Reveal and a title page: that film.
+- Home: the round that needs you, else the last night.
+- Everything else (Discover, Groups, Messages, You, settings, sheets): the
+  HOUSE film, the last night any of your groups was part of. The app stays the
+  colour of what you watched until the next one starts.
+- A list's own page: the film on top of the list.
+- No film yet, no poster, or signed out: the house teal, hue 188.
+- A black-and-white poster is a black-and-white page: charcoal and silver.
+
+`lib/filmColour.ts` reads the hue (pure, tested) and `lib/ground.ts` puts it on
+the page. Skin and orange grading are discounted when the hue is read, or two
+films in three come out brown. The pairs around the wheel are hand-set, and a
+test holds every one of the 361 palettes to its contrast floors, so a poster can
+never make the app unreadable. Never write a colour by hand in a component.
 
 ## The mascot (brand mark, 2026-10-01)
 
@@ -37,34 +70,32 @@ The drawing is the brand. Do not redraw it or tidy it into a flat glyph.
   cuts and the offsets are deliberate: don't "balance" them. (The angry face,
   `brand/mascot-face.webp`, was the icon from 2026-10-01; it is kept, unused.)
 - **Everywhere else, the logo is the WHOLE mascot**: the sticker cut out of its
-  paper, white border kept. `<Logo>` is the labelled mark in a square box, in
-  headers, gates, and forms (44px in a header, 64px over a form). `<Mascot>`
-  is the same drawing as decoration, for moments with room: the launch splash
-  and the in-app `Splash` (sized to match, so launch reads as one screen), the
-  signed-out welcome, Home's "Pick the next great debate", the website hero and
-  close, and the social card. The website's mark and the share card's footer
-  use it too.
+  paper, white border kept (`<Mascot>`). It is large and it stands on something:
+  the launch splash (sized to match the native one, so launch reads as one
+  screen), the signed-out pitch, the terms, sign-in and setup pages, a sealed
+  night while you wait, the foot of a Reveal, Home with nothing on it, the
+  website hero and close, the social card, and the share card's footer.
 - **It points at the thing that matters.** `<Mascot flip>` turns it to point
   left. Flip it when the words it belongs to sit on its left (the signed-out
   pitch, the website hero, `og.png`). Never flip it to point away from them.
 - **Decoration, not content.** `<Mascot>` is `alt=""`; the words beside it
-  carry the meaning. `<Logo>` keeps its label.
+  carry the meaning.
 - **Stickers (2026-10-01): fifteen poses, three in use.** `<Sticker name>`
   bundles the whole set: shouting, cool, cheering, skeptical, grumpy,
   heart-eyes, popcorn, wink, crying, pizza, running, confused, rock-on,
   sleeping, trophy. The art comes from `brand/mascot-stickers.webp`, with a
-  white die-cut rim added so the dark outlines read on the dark app. Each one
-  in use names a feeling:
-  - **popcorn**, watching: the no-group card (movie night with your crew),
-    and the empty Saved list (your watchlist).
-  - **shouting**, debate: an empty discussion thread waiting for its first
-    take.
-  - **skeptical**, doubt: a search with no matches, group history with too
-    few nights to say anything honest, and the load-error screen.
+  white die-cut rim so the dark outlines read on any ground. Each one in use
+  names a feeling:
+  - **popcorn**, watching: no group yet, a group with no nights, an empty list,
+    nothing scored yet.
+  - **shouting**, debate: a talk waiting for its first take, a chat with nothing
+    in it, an empty inbox.
+  - **skeptical**, doubt: a search with no matches, too few nights to say
+    anything honest, a round that was called off, and the load-error screen.
 - **Where stickers may go.** Only on empty, waiting or failed moments, and at
   most one per view. Never on scores, scorecards, the Reveal, or anything the
-  group made. They are `alt=""`, and sized by height (64px beside a line of
-  text, 96px over a card's headline), because the poses differ in width. A new
+  group made. They are `alt=""`, and sized by height (80px beside a line of
+  text, 112 to 144px over a headline), because the poses differ in width. A new
   use names its feeling first; if no sticker matches it, the moment doesn't
   get one.
 - **The one exception: the share card (2026-10-02).** The card is the brand
@@ -72,9 +103,8 @@ The drawing is the brand. Do not redraw it or tidy it into a flat glyph.
   the group split (spread 3 or more), skeptical when the Mashed is under 5,
   popcorn otherwise. It echoes the group's verdict; it never grades the film
   on its own. Inside the app the rule above stands.
-- **It fits the locked palette.** Its gold is `--color-gold` territory; nothing
-  in the tokens changes for it. Don't introduce its brown or tongue-pink as UI
-  colours.
+- **It is one of the few coloured things on the page**, with people and posters.
+  Don't introduce its brown or tongue-pink as UI colours.
 - **Assets are generated.** The sources are `assets/icon/mash-potato-icon.svg`
   (the app icon) and `brand/mascot.webp` (the logo). `scripts/brand-assets.mjs`
   writes everything else: the iOS icon and launch images, Android launcher
@@ -89,81 +119,108 @@ The drawing is the brand. Do not redraw it or tidy it into a flat glyph.
   centre, inside the web "maskable" 40% circle as drawn, and Android's
   adaptive foreground scales it to 80% to fit its 66dp circle.
 
-## Tokens (`src/index.css` `@theme` — LOCKED)
+## Tokens (`src/index.css`)
 
-| Role | Token | Value |
-|---|---|---|
-| Background | `--color-bg` | `#15121b` |
-| Card surface | `--color-surface` | `#1e1926` |
-| Raised surface / fields | `--color-surface-2` | `#271f31` |
-| Hairline | `--color-line` | `#352b42` |
-| Text | `--color-text` | `#f3eee5` |
-| Muted | `--color-muted` | `#9c93ab` |
-| Personal | `--color-gold` | `#e7b24e` |
-| Mashed / group | `--color-teal` | `#51c5be` |
-| Low / divergence | `--color-coral` | `#e07a5f` |
-| Ramp top | `--color-lime` | `#c9d14e` |
+Roles, and each one changes tone with the lights. `bg-bg text-text` is right on
+both grounds, so a component never asks which one it is on.
 
-Fonts: Bricolage Grotesque (display + big scores — warm, characterful, and
-deliberately NOT the cinematic-condensed reflex a movie app invites), Hanken
-Grotesk (UI/body), Azeret Mono (numeric readouts, micro-labels; tabular by
-nature). Never more than these three. Bricolage carries true tabular
-numerals under `.tabular`, verified 2026-07-13 — count-ups don't shimmy.
+| Role | Utility | Down | Up |
+|---|---|---|---|
+| The page | `bg-bg` | dim | lit |
+| A band under it (fields, chips, tab bar, a pressed row) | `bg-surface` | deep | step |
+| A band over it (score fills, disabled buttons) | `bg-surface-2` | raise | step |
+| Words, quiet words | `text-text` `text-muted` | light | ink |
+| The main action, a chosen chip | `bg-accent text-on-accent` | lit, ink words | light, ink words |
+| Trouble in a line of text | `text-alert` | pale apricot | dark red |
 
-Atmosphere: body carries a teal/gold radial wash + fixed film grain
-(`body::after`); cards use `.mp-card` (gradient fill, hairline border, inner
-top highlight, deep ambient shadow). Poster tiles add `.mp-poster-grain`.
+`bg-ink text-light` is for trouble and for deleting: the same on any film. The
+film's raw tones (`bg-dim`, `bg-deep`, `bg-raise`, `bg-lit`, `bg-step`) are only
+for a block that sets its own lights. To put a block in another film's colour,
+wrap it in `<Film posterPath>`; to give a screen its film, `useGround(poster,
+lights)`.
 
-## Component recipes (one source: `src/components/ui.tsx`)
+Mixed tones (`color-mix`) are written inside the one `@supports` block in
+`index.css`, each with a plain tone above it for iOS 15 to 16.1. Never inline:
+those phones drop the whole declaration. Fade with `opacity` instead.
 
-- **Fields** — `fieldClass` / `fieldClassSm`: surface-2 fill, `border-line`,
-  teal focus border and a quiet focus ring. Never re-declare per file.
-- **Primary CTA** — `<CtaButton tone="gold|teal">`: gradient pill + lift
-  shadow + `.mp-cta` press/hover feedback, 44px minimum height. Gold = act (start / score / lock);
-  teal = the group's moment (reveal / save rubric / I'm in). Size and width
-  are set at the call site.
-- **Quiet actions** — bordered pill (`border-line`, muted text) that brightens
-  text or border on hover; destructive intent shifts to coral
-  (`hover:border-coral/50 hover:text-coral`), confirmed destructive fill is
-  `bg-coral/90` with bg-colored bold text.
-- **Shape vocabulary** — people are CIRCLES (avatar palette by join order,
-  `lib/palette.ts colorForMember`); groups are TILES (`<GroupMark>`,
-  `rounded-md`, `colorForGroup` hash). Status chips are full pills with a
-  1.5px dot. Don't cross these.
-- **Avatars** — one recipe: `<Avatar>` in `components/avatars.tsx`. A picked
-  movie-archetype portrait (twenty ORIGINAL flat two-tone SVGs — the
-  vampire, the shark, the astronaut…) or the classic initial circle when
-  none is picked. LAW: never ship copyrighted character imagery (App Review
-  5.2); every portrait is from the movies, not from any movie. Picker lives
-  on the Profile identity block.
-- **Sliders** — `.mp-slider` with per-instance `--thumb` (ramp color) and
-  `--fill`, a 44px input around a 6px track, and thumb feedback on press.
-  Score sliders show and announce the anchor word next to the value.
-- **Section header** — 11px semibold uppercase `tracking-[0.2em]` muted label,
-  optional quiet count as a mono span after the label (space only, no
-  separator characters).
-- **Poster shelves** — 19px display headings, 44px previous/next controls
-  when the row overflows, native swipe and scroll snap. Poster titles wrap to
-  two lines. Shelf, search, and collection tiles share `.mp-poster-art`
-  feedback; scroll never advances on its own.
-- **Sheets** — `Sheet.tsx` uses a portalled native modal dialog for More,
-  group invites, Reveal sharing, and chat sharing. Browser focus containment,
-  inert background, Escape, deliberate backdrop tap, focus restoration, and
-  safe-area padding live in the one component. A drag from inside never
-  counts as a backdrop tap. No swipe-to-dismiss gesture competes with sliders.
-- **Rubric mix** — `RubricMix` shows enabled positive weights in their real
-  proportions, with readable text naming the largest share. It explains
-  weights without implying that they are ratings. Compact bars identify saved
-  presets; the full explanation appears while editing and in guided setup.
-- **List rows** — every tappable row carries `transition-colors
-  active:bg-surface-2`, plus the finer touches: title brightens to teal on
-  hover, poster/avatar scales on press (`group-active:scale-95`), and a
-  trailing chevron where the row opens something.
-  **AMENDED 2026-07-26.** This rule used to read "rows never gain a hover
-  background; feedback lives on the row's own elements" — and that is what
-  produced the bug: hover never fires on iOS, so on the target platform a
-  posterless row gave *zero* feedback on tap. Thirteen rows across the app
-  were affected. A press background is the only cue that works on touch.
+`text-accent` is a large-type colour (22px and up, bold). It is under 4.5:1 on
+some grounds, so it is never body text.
+
+## Type
+
+Mona Sans and nothing else. Its width axis does the work: narrow and black says
+it, wide and medium explains it.
+
+| Class | For |
+|---|---|
+| `t-film` 64/.82 black narrow | A film's title over its still. `FitTitle` sets it as large as its words allow; a name written without spaces wraps |
+| `t-mash` black narrow, sized in place | The Mashed number, 80 to 276px |
+| `t-h1` 44 | The page's name, the Reveal's headline |
+| `t-h2` 30 | A section's name |
+| `t-h3` 22 | A film in a row, a question, a sheet's title |
+| `t-row` 18 bold | A row's name |
+| `t-body` 17, `t-small` 15 | Sentences, and the line under a name |
+| `t-num` medium | A person's score |
+
+Sentence case. Nothing under 14px, no capitals-with-tracking labels, no mono, no
+label above a heading that only repeats it. Digits are proportional. The classes
+sit in a CSS layer, so a Tailwind utility beside one wins; the `mp-*` parts do
+not, so a utility cannot override what a part sets.
+
+## Parts (`src/components/ui.tsx`, `Film.tsx`)
+
+- **`CtaButton`**: a filled band, words on the left. `main` once per screen,
+  `quiet` for the other way, `danger` for what cannot be undone. Disabled, all
+  three go quiet: a button you cannot press never looks like one you can. `arrow` when it
+  goes somewhere, `bleed` to reach the page's edges, `size="sm"` inside a line.
+- **`Action`**: a quiet action as a full-width line of words with a mark at its
+  end. Three secondary actions are three of these, never a cluster of pills. The
+  arrow means "this goes on from here", to a page or to a question; something
+  that simply happens has no mark (`icon={null}`).
+- **`SettingLine`**: one thing you can set, as a line of words with how it stands
+  now, opening in place under itself. One is open at a time, and the tapped line
+  stays under your thumb (`lib/holdInPlace.ts`).
+- **`Ask`**: the second step of anything hard to take back. What will happen, the
+  band that does it, and the way out, in the place it was asked for. A keyboard
+  goes to the question when it opens and back to where it was when it closes.
+- **`ScoreRows`**: the one way to score anything. **`RubricRowsEditor`**: the one
+  rubric editor, where a weight is a band as long as itself. Both are bands you
+  tap or drag sideways, and both sit in pages people scroll with a thumb, so a
+  thumb on its way past never changes one (`hooks/useBandDrag.ts`).
+- **`Problem`**: what went wrong, beside the thing, with Try again. Ink on any
+  film. `text-alert` only for a few words inside a line.
+- **`SectionTitle`**, **`Chip`** (44px, chosen = accent), **`Switch`**,
+  **`IconButton`** (44px), **`PosterImage`**, **`BackButton`**, **`PageHead`**.
+- **Lists of films are one of four things.** `PosterShelf` (a row that runs off
+  the page), `PosterGrid` (three across, edge to edge, your number printed on
+  the poster if there is one), `TitleRow` (poster on the page's edge, the name,
+  something at the far end) and `NightRow` (the same, in the film's own light,
+  because it is a revealed night). `PlaylistCard` is a list as a row. Posters
+  carry no captions: a poster is a picture of its own name.
+- **What repeats has one shape.** `FilmScale` is your films standing on the
+  numbers you gave them; `YouTwo` is two people as the ends of a band; `WeightBands`
+  is a rubric to read; `NightStrip` is a night as one lit band; `LockBand` is the
+  band that sticks to the foot of a card. A person keeps one colour everywhere
+  (`lib/palette.ts`), and on a lit page a face wears a thin ink ring.
+- **`Who`** is faces plus a sentence ("Theo and Priya have locked.");
+  **`Faces`** is the faces alone. **`BigNumber`** is a Mashed that fills the
+  width it is given. **`SheetHead`** is the first line of every sheet.
+- **Fields**: `fieldClass`. A dark band; a light edge while you are in it. A page
+  that is about one field (a search, a name, a code) sets it large:
+  `SearchBand`, or `data-size="lg"`.
+- **Rows**: full bleed, 64px and up, `mp-row` for the press. Two pixels of page
+  between solid rows; nothing between bare ones. Never a divider line.
+- **People** are `<Avatar>` circles in bright colours; **groups** are square
+  `<GroupMark>`s. LAW: never ship copyrighted character imagery (App Review
+  5.2); every portrait is from the movies, not from any movie.
+- **Stills**: `<Still>` prints a film's image in the page's colour with the
+  lights down, and shows it as a photograph with them up.
+- **Tab bar**: five words, no icons. The one you are on is bold. Unread is a
+  number beside Messages.
+- **Sheets**: `Sheet.tsx`, a portalled native modal dialog. Focus containment,
+  inert background, Escape, deliberate backdrop tap, focus restoration and
+  safe-area padding live there. A drag from inside never counts as a backdrop
+  tap. No swipe-to-dismiss gesture competes with the score rows.
 
 ## Copy rules
 
@@ -173,106 +230,138 @@ top highlight, deep ambient shadow). Poster tiles add `.mp-poster-grain`.
   type/color shift, or a `w-px` divider element.
 - Numbered labels only for true sequences (the MashMath walkthrough).
 - Voice: warm, direct, second person. Empty states teach the next step.
-- Motion: controls respond in 150–240ms, existing `mp-rise` entrances take
-  280ms, and sheets enter/exit in 260/180ms. The live Reveal earns an 850ms
-  particle accent and 1100ms ScoreRing count-up. Returning to old rounds does
-  not replay particles. Save and lock confirmations follow successful writes.
-  No idle decoration or scroll choreography. Reduced motion removes spatial
-  effects, shimmer, particles, and count-up; state and readable feedback remain.
+- Motion: controls respond in 140 to 250ms, entrances take 280ms, sheets
+  260/180ms. The Reveal earns the one long beat: about a second for the lights
+  to come up, once per night, and 1.6s for the group's lines to draw. Coming
+  back to an old night does not replay it. No idle decoration, no scroll
+  choreography. Reduced motion cuts straight to the end state.
 
 ## Screen composition
 
-- **Home** — current-night heading → compact collection counts → cross-group
-  live rounds (inline RSVP, sealed cards still open the round) → latest
-  reveals → quiet/explore tail. Group-agnostic; no group chip in the header.
-  The heading is true to YOUR state: "The next take is yours." only while a
-  round still needs your score, then "Everyone is locked in." or "Your scores
-  are in.". Live cards sort by what they ask of you (needs your score, ready
-  to reveal, sealed, passed) and the poster and title open the round in every
-  state. Latest reveals holds five, from the last 30 days; older nights are
-  the log's. The quiet card has two ways forward: Explore titles (gold) and
-  Start a round (or "Create or find a group" with no group). A refresh that
-  fails keeps what was on screen and says so in one line under the heading.
-- **Group** — the story order: switcher chips (GroupMark + name) → the round
-  (SessionPanel) → the memory (GroupLog + avg/best strip) → the identity
-  (mashed rubric + collapsed personal editor) → the admin corner (members +
-  Manage: rename, remove w/ inline confirm, leave/delete w/ inline confirm).
-  No account actions here. The header Settings is a focus view, not a longer
-  page: while it is open the round, the log and the shelves collapse (kept
-  mounted, so a live round keeps its sliders) and the cluster ends in "Done,
-  back to the round". Profile's Settings works the same way. A group with no
-  round yet, and no group at all, both offer the next step in place: the Rate
-  tab's empty card has Create a group and an inline "Find a group to join".
-- **Profile** — identity → Add friends / Personal rubrics shortcuts → personal
-  rubric library → groups → playlists → friends → poster grids. Account, export,
-  and sign-out stay in header Settings. Friends explains shared-group membership
-  and offers an inline owner-group picker with search; no owned group offers
-  create-group or asks the existing owner.
-- **Group shortcuts** — Add friends (owner only) and Edit my rubric sit directly
-  below the group switcher. Add friends opens in place outside Settings, with
-  existing friends as suggestions and display-name search. Non-owners see who
-  can add people. Simple groups show How this group scores instead of an editor.
-- **Personal rubrics** — Profile owns create, rename, edit, copy, favorite, and
-  confirmed delete, favorite first then A–Z. The same `RubricRowsEditor` handles
-  category toggles, weights, and accessible up/down reordering in both Profile
-  and Group. A preset is a reusable starting point for Cinephile groups, never
-  the solo card. Editing one preserves its id and favorite; a copy never
-  overwrites a namesake. Group offers Load a saved rubric before the sliders,
-  Save group weights for future rounds, and Save a copy to personal rubrics.
-  Hiding Profile's library preserves its draft while the screen stays mounted.
-- **Scoring** — after a successful lock, the sealed confirmation receives
-  focus and the own scorecard folds behind a review disclosure. Unlock remains
-  available until the Reveal. No other member's score is read to drive motion.
-  One status section under the title card says where the round stands and
-  carries the Reveal: once every card the round is waiting on has locked, any
-  member who scored gets a one-tap "Reveal the scores" (no confirm: there is
-  nobody left to wait for). Going without someone stays the host's call and
-  is the only Reveal with a confirm ("Reveal without Val and Vic", two-step,
-  in place). Errors print beside the control that failed. One reassurance
-  line sits by the lock button; the take field carries only its counter.
-- **Revealed round** — hero and Mashed, the Reveal headline, the games, the
-  breakdown, then one gold "Start the next round" above the Share and Rate it
-  again pills. The same gold control sits under a late scorer's sealed card.
-- **Title page** — one gold action (Invite a group to rate it, or Rate it
-  solo with no group), then half-width pills in pairs (Rate it solo / Save,
-  Add to a playlist / Send to a chat). While rating, the card shows only the
-  editor. Discussion opens on the group that has a round on this title, else
-  on Everyone, which is the first chip.
-- **Chat thread** — owns the bottom of the screen: the tab bar is hidden and
-  the composer sits at the safe-area edge. Back is in the thread header, which
-  stays on screen. The thread opens at its newest message once; after that the
-  page follows a new message only when you are already at the end. "Show
-  earlier messages" loads the page above without moving what you were reading.
-  A reply quote is a tinted box with a hairline border, never a side stripe.
-- **Back keeps your place** — a pushed view remembers where the page under it
-  was scrolled; Back returns there. A tab tap starts that tab at the top.
-  Discover comes back as you left it, signed in or out: the same search,
-  filters, results and loaded rows.
-- **No answer is not an empty state** — a search, shelf, sheet or list that
-  could not be reached says so in coral beside itself ("Search is not
-  responding.", "Could not reach the catalogue.") with a Try again button.
-  "No matches", "No chats yet" and "Nothing in here yet" are only ever said
-  about an answer that arrived.
-- **Profile** — every section (groups, playlists, friends, shelves, blocked
-  people, genre rubrics) loads on its own and, when its load fails, says
-  "Could not load." with Try again in its own place; one failed request never
-  blanks the page or reads as "you have nothing". Counts stay hidden until
-  they are known.
-- **Group vote** — the owner acts on a closed pick from a card; a member
-  reads it as one line. A tie, or a vote nobody cast, is "No clear pick", and
-  the owner gets the start control back. A closed vote leaves the page after
-  a week.
-- **Playlist** — your own list's public switch is a labelled switch row. An
-  empty list of yours offers "Find something to add" (to Discover). A failed
-  rename, copy, remove or delete prints beside that control.
-- **Send to a chat** — every row names who it sends to. One tap sends once;
-  the row turns into "Sent to {name}" for a beat, then the sheet closes.
-- **Guided setup** — two visible steps: name and personal rubric, then the
-  suggested starter group. Joining Test Group 1 confirms membership and explains
-  rate → lock → Reveal before the first group opens. Magic-link entry and the
-  pre-auth terms gate remain separate from public browsing.
-- Management always happens inline (disclosures, inline confirms), never on
-  detour pages. Destructive confirms are two-step, in place, coral-framed.
+Every page answers one question. What answers it is at the top, at full size;
+the rest follows in the order you would ask for it, and what is asked for least
+waits behind a word. A page is a stack of bands and lists on one colour, with
+40px between one section and the next. Nothing sits in a box.
+
+**The top of a page**
+
+- **A tab**: its name in `t-h1` on the left, at most one word on the right
+  (Settings, New). Groups and You have better names than "Groups" and "You":
+  the group's, and yours. So those two draw their own top.
+- **A pushed page**: `PageHead`. Back in the left corner, its control across
+  from it, then its name.
+- **A film's page** (a night, a title): Back lies on the still.
+
+**Home: what does movie night need from me?**
+The round that needs you, as the film itself: the still in its colour, the
+title across the whole width, who has locked, one light band to act on. Under
+it the last nights as strips in their own light, then "What are we watching
+next?", then the people you follow. With no round open the last night takes the
+top of the page. A refresh that fails keeps what was on screen and says so.
+
+**A night: blind, then lit**
+- *Blind*: 164px of still with your number so far, then the rows at once. A row
+  is a band as long as its number; the one you touch opens to 124px and shows
+  the Yardstick. Lock sticks to the bottom of the screen; tapped early, it goes
+  to the first empty row. Everything optional (one sentence, a take, extras,
+  what the categories mean, sitting it out, calling it off) is below the lock.
+- *Locked*: the mascot, "Sealed. Now we wait for Jonah.", then the drawing. The
+  card itself folds away behind "Look at my card". Any member who scored can
+  bring the lights up once every card is in; going without someone is the
+  host's call and asks twice.
+- *Lit*: the photograph, the Mashed at 276px, the headline, the faces with
+  their numbers, the dark block where somebody broke away, "Talk it out", the
+  Shape, who gave what, the sentences, then the mascot and the next round.
+- *Sealed for you* (they went ahead): the rows, straight away. Never a teaser.
+- One status line, one Reveal control. No other member's score is ever read to
+  drive a motion or a word.
+
+**Discover: what is there to watch?**
+The search field is the first thing on the page and the largest. Under it one
+line of choices: All, Films, Shows, and Filters at the far end. Then no more
+than five shelves of posters: what is trending, one "Because you rated", what is
+in theaters, what is coming. Every other shelf is a line in **More to browse**,
+a programme set in big type: tap "Horror nights" and its posters open under the
+words, one at a time. Nothing loads before it is opened. Every filter that is on
+is a chip under the search, and a tap takes it off. A search answers in
+rows (poster, name, year, film or show), because you are looking for a name;
+filters answer in the poster grid, because you are looking for a mood. Filters
+live in a sheet that ends in one band saying how to see the results. Discover
+comes back as you left it, signed in or out.
+
+**A title: do we want this one?**
+The film's own colour. Its still, Back on the left, "Send to a chat" on the
+right, the title across the width, one line of facts (2023, drama, 1h 46m, 7.7
+on TMDB). If a group of yours has revealed it, those nights come next, lit. One
+light band: "Score it with Sunday Couch". Under it two quiet halves: "Score it
+alone" and "Save". Saving opens your lists right there, so "Add to a playlist"
+is part of saving, not another button. Then what it is about, where to watch
+(what streams first; renting and buying behind a word), what everyone gave it,
+the cast, and the talk. While you are scoring it alone the page is only the
+card.
+
+**The group: what are we up to?**
+The group's name in `t-h1`, and it is the switcher: tap it for your other groups
+and for a new one. Under it the members' faces, with "Add" at the end. Then the
+round (as on Home), or the way to start one. Then **Next up**: the vote if one
+is open, the shared lists, "Put it to a vote". Then **the log**: every night, one
+band each in its film's light, a paint chart of what you have watched together,
+and "The story so far" at its foot. Trophies and "Because you loved" close the
+page. How the group scores, who can find it, its name, its members and leaving
+it are all in Settings, a list of words that open in place.
+
+**The story so far**
+Sentences in big type, not tiles. "10 nights. 7.8 on average.", each as wide as
+the page. What you always argue about gets the dark block, because arguing is
+the point. Then the best night, the roughest, the most divided and the closest
+call, each in its own light. Your taste twin and your foil are you and them at
+the two ends of a band: the longer the band, the further apart you are. The
+nights themselves are the log's job. No table ever ranks people.
+
+**Messages**
+Rows edge to edge: a face (a square for a group), the name, the last line, when,
+and how many are waiting as a light block. Requests come first, with what they
+said in full. In a thread the words are blocks of colour: yours on the right on
+the raised tone, theirs on the left on the deep one beside their face. A film
+sent to a chat arrives as a band in its own colour. The composer sits at the
+bottom edge of the screen, where the tab bar would be; the header stays up. A
+reply quotes in a tinted block, never with a stripe. The thread opens at its
+newest message once and then follows only if you are already at the end.
+
+**You**
+Your face and your name at full size, and one line of what you have done. Then
+how you score, as bands as long as their weights. Then your scores (posters with
+your number printed on them), what you saved, your lists, your friends as faces,
+your groups. Settings is a word at the top: a list of words that open in place,
+in the order Account, Scoring, Privacy, Help, and leaving last. Someone else's
+page is the same page with Follow under the name, how close the two of you sit
+over the nights you both scored, and Block as the last line on it.
+
+**A list**: its name, what it says about itself, and the posters, three across.
+Editing is one word in the corner and then happens on the posters.
+
+**Before you are in**: the house teal, the mascot, one sentence, one band
+("Start a group"), and the films under it: everything on Discover and a title
+page is open. A link to a film opens that film. Terms and age come before an
+account is made. Setup is one question to a page: what you are called, what
+counts for you, who you score with. The tour is a sentence at a time over the tab
+it is about.
+
+**Laws that hold on every page**
+
+- **Back keeps your place.** A pushed page remembers where the page under it was
+  scrolled. A tap on a tab starts it at the top.
+- **No answer is not an empty state.** What could not be reached says so beside
+  itself (`Problem`) with a way to try again. "Nothing here yet" is only said
+  about an answer that came. Sections load and fail one at a time; counts stay
+  hidden until they are known.
+- **Management happens in place**: disclosures and two-step confirms, never a
+  detour page and never a `confirm()`. The second step names what will happen.
+- **Settings are a focus view.** While they are open the page behind collapses
+  but stays mounted, so a live card keeps its scores and a draft its words.
+- **An empty place says what goes there** and offers the way to fill it.
+- **Reading is free.** Everything on Discover and a title page works signed out;
+  the account is asked for at the thing that needs one.
 
 ## Rubric cadence (product law, research-backed 2026-07-12)
 
@@ -292,7 +381,7 @@ diving's published difficulty table, game-jam N/A opt-outs):
    group carries no Cinematography row to relabel.
 3. **Per member, per card (2026-07-17)**: genre add-ons are EXTRAS — each
    member decides on their OWN scorecard whether to rate one ("Extras, if
-   you want them" chips under the sliders, `ExtraCategoryChips` in ui.tsx).
+   you want them" chips under the rows, `ExtraCategoryChips` in ui.tsx).
    A skipped extra simply isn't on that member's card: their weighted score
    is computed without its weight (never a phantom 0), the category row
    averages only its raters and wears an "(n/m)" partial marker, and the
@@ -302,8 +391,8 @@ diving's published difficulty table, game-jam N/A opt-outs):
    it's a studied manipulation vector that would bypass the blind moat,
    and per-event rule-setting kills group momentum.
 
-The RubricReceipt is a PURE receipt, never a form: every chip read-only,
-genre add-ons marked teal with "everyone picks their own extras" copy.
+The RubricReceipt is a PURE receipt, never a form: nothing on it can be
+tapped, and it says in words which categories the film's genre added.
 Scoring copy sets the intent-relative norm: "Score each part for what it's
 trying to be."
 
@@ -350,9 +439,9 @@ Blind rounds stay fully blind: no running Mashed before the reveal, ever.
 **Sealed reveals (2026-07-13):** the reveal opens PER MEMBER — you see the
 group's scores only once your own card is locked (RLS-enforced), so late
 scoring is genuinely blind. Sealed surfaces show a lock + "Sealed" (never a
-bare dash): the reveal panel becomes the seal card with blind sliders and
-"Lock in and open the reveal"; log and Home rows swap the Mashed number for
-the lock mark.
+bare dash): the night opens dim, straight on the rows, and locking them brings
+the lights up; the log and Home keep the night's band dim, with the lock mark
+where the Mashed would be.
 
 **Re-rate rounds (2026-07-18):** locked scores never change, so a changed
 mind gets a FRESH blind round on the same title. "Rate it again" sits on
@@ -365,8 +454,7 @@ TitleDetail marks older nights "an earlier round" and the Combined row
 counts one Mashed per group. Discussion re-seals by itself while the new
 round is blind (`comments_open_for_me` spans every session of the
 group+title pair). Solo ratings are the editable side of the same coin:
-one rating per person per title, edited in place (the action chip reads
-"Solo N · Edit").
+one rating per person per title, edited in place.
 
 **One-line takes (2026-07-17):** the blind card carries one optional
 sentence — "In one sentence, what was it about?" (`member_scores.one_liner`,
@@ -385,6 +473,39 @@ category KEY with the label interpolated so Animation / Voice Acting read
 right — e.g. Pacing: "Where did it drag for you, and where did it fly?").
 Generic "Defend your take…" stays as the fallback for unmapped categories.
 
+## The Yardstick, the Shape, the Empty Chair (2026-12-23)
+
+Three things that only work because scores are blind and the group is the point.
+They came out of testing about thirty ideas against each other and against the
+laws in this file.
+
+**The Yardstick.** A 7 drifts: nobody remembers what their last 7 was. As you
+move a row, your own past films stand on it at the numbers you gave them, so a
+number means what it meant last time. Yours only, never the group's. It answers a
+number you chose and never suggests one, and it says nothing until you have three
+scores in that category.
+
+**The Shape.** Two people can both say 7 and have watched different films: one
+bored until the last act, one lost by it. After locking, you draw the film as one
+line, from the opening to the credits, "Had me" at the top and "Lost me" at the
+bottom. After the Reveal the lines lie over each other and one sentence says
+where you parted: "Together until the ending. Then it lost Theo." The gap between
+the two furthest lines is the dark shape on the page, because dark means split.
+Draw yours to see theirs. An old night stops asking after a week. However many
+lines there are, every face at their ends can still be touched.
+
+**The Empty Chair.** Someone missed the night. Everyone who scored can seal one
+guess about the missing card: what it will score highest, and whether it lands
+above or below their own. The person who missed it sees who left an envelope,
+never what is in it, and it opens when their card locks. That makes a late card
+worth filling in. A chair stays empty for a week, then nobody is asked. When more
+than two people missed it, you pick whose card first, from their faces: a form
+for each would bury the night.
+
+What holds for all three: your own first, then everyone else's (THE ONE RULE);
+no free text; and no tallies. Nobody is ever told who guesses best, draws closest
+or scores most consistently, because that is a ranking with a nicer name.
+
 ## Round games (2026-10-03)
 
 Two games ride a group's rounds, switched by the owner in the group's
@@ -401,8 +522,8 @@ once every judge has voted, the bell rings early and the result is final
 the reveal could not, for a day. Fights are on by default; ties for a corner
 go to whoever started their card first. Fighters get a push ("Fight! You and
 Sam split over Pacing"); nobody else is pinged.
-Colours: the fight is coral (it is divergence), the scores use the ramp, and
-the winner's chip is gold.
+The fight is a dark block on the lit page, like the one above it that says who
+broke away: dark is where you split. The two numbers stand at either end of it.
 
 **Best take.** 'Blind': the take is written on the scorecard (500
 characters), sealed with it, and everyone's drops at the reveal; with every
@@ -420,17 +541,28 @@ Fight argument.
 
 ## View state
 
-Persist by default (localStorage, `mp.*` keys): active tab (`mp.activeTab`),
-active group (`mp.activeGroupId`), Discover films/TV switch
+Persist by default (localStorage, `mp.*` keys): active group
+(`mp.activeGroupId`), Discover films/TV switch
 (`mp.discoverMedia`), Discover's Where to watch picks (`mp.discoverStreaming`),
-a blind scorecard in progress (`mp.scoreDraft.<sessionId>.<userId>`: sliders,
+a blind scorecard in progress (`mp.scoreDraft.<sessionId>.<userId>`: scores,
 one-liner and take, on this device only, cleared at the lock, pruned after 30
-days). Ephemeral on purpose: unsaved rubric edits, open disclosures, in-flight
-flags. In memory only, gone on a reload: Discover's search, filter picks,
+days), the house film (`mp.houseFilm`) and the hues already read off posters
+(`mp.filmHues`). Ephemeral on purpose: unsaved rubric edits, open disclosures, in-flight
+flags. Never stored: which tab you were on (the address says where you are, and
+`/` is Home). In memory only, gone on a reload: Discover's search, filter picks,
 results and loaded shelves (per account, fresh for 30 minutes), kept so Back
 lands on the same page.
 
 ## Tried / rejected log
+
+- 2026-12-23: two other whole-app directions were built as comps and passed
+  over by the owner for House Lights. "Face Down": scores as printed cards on
+  a tomato-red table (Rokkitt, ten marks per row); read as a board game, and a
+  red page leaves no way to say something is wrong. "Crisp Packet": one flat
+  loud colour per tab (Gasoek One); the Reveal carried seven strong colours at
+  once and the display face closed up under 30px.
+- 2026-12-23: reading the poster's most common colour rejected. It is usually a
+  face: 34 of 50 posters came out orange, brown or grey.
 
 - 2026-07-13: Fraunces (display) and Space Mono (mono) rejected — both sit on
   the fonts.md reflex-reject list (converged AI defaults), and the owner
@@ -473,8 +605,7 @@ is built to keep everything else here true:
   careless ratings.
 - **Still banned:** streak bonuses, "you missed it" pushes, public balances or
   leaderboards, penalties (only what reported content earned is clawed back,
-  silently), and paid tokens. The balance is gold because it is personal, and
-  it is shown only to its owner.
+  silently), and paid tokens. The balance is shown only to its owner.
 - What a take says never changes what it earns. The public takes say so.
 - Cred stays what it was: peer-given, group-scoped, and cosmetic.
 
@@ -522,16 +653,16 @@ toggle. Ratings, reviewed, and saved are NEVER auto-public; sharing scores
 happens through the community number, never the profile. GROUP WATCHLISTS
 never leave the group (structurally: they cannot be made public; an insert
 trigger pins them private). Friends are your groupmates. Visibility chips
-share one vocabulary: globe + teal = public, lock + muted = private.
+share one vocabulary: a globe is public, a lock is private.
 
 **Follows (2026-10-02, the owner's call):** a one-way follow graph exists now,
 and it changes nothing above by default. Your SOLO ratings reach anyone only
-after you switch on "Share my ratings with people who follow me", and then
+after you switch on "Show my followers what I rate", and then
 only your followers, on Home ("Recently rated by people you follow") and on
 your profile page. Group cards never travel. Who follows whom stays private:
 you see your own counts and who you follow, nobody sees anyone else's, so
-there is nothing to rank. Another person's number uses the score ramp: gold
-stays YOUR number, teal stays the group's.
+there is nothing to rank. A person's number is always the medium weight beside
+their face, yours included; only a Mashed is black.
 
 **What a shared card may carry (2026-07-25):** the group name, the title, the
 MASHED score, the clash headline, and counts (`N scored`, `spread`). Never a
@@ -542,8 +673,8 @@ is enforced by shape, not by care: `renderRevealCard` takes a
 scorecard to the image. Any future share surface must be built the same way —
 never by screenshotting a DOM that has personal data in it.
 
-**Onboarding (2026-09-09):** signed-out Discover stays open, with a gold
-Get started button and a visible sign-in/create-account action. The terms
+**Onboarding (2026-09-09; new pages 2026-12-24):** signed-out Discover stays
+open under a one-sentence pitch, with "Sign in" always in the corner. The terms
 agreement precedes the single email form. Email links use PKCE and retain a
 six-digit code fallback; password sign-in remains secondary.
 
@@ -553,9 +684,9 @@ and see a joined confirmation. Only the curated Test Group 1 is suggested.
 Saving comes before joining so the favorite seeds the member's group rubric.
 Skipping customization uses defaults and still joins the starter group.
 Existing accounts keep their normal landing page. The tab tour remains
-available on Profile; it no longer interrupts the first signed-in screen.
+available under You; it no longer interrupts the first signed-in screen.
 
-Group owners can make a group searchable in Rate > Settings. Only the group
+Group owners can make a group searchable in the group's Settings. Only the group
 name, taste mode and member count are public. Joining is immediate for signed-in
 users; private groups stay invite-only. Owner removal prevents self-rejoining.
 This never changes the per-member blind Reveal boundary.
@@ -593,12 +724,12 @@ the base-seven craft rubric at DEFAULT_WEIGHTS.
   three rows; the ★ preset and base-coverage union are skipped at seed time;
   GroupScreen hides the rubric editor and presets entirely; and the whole
   resolved rubric is core (`splitRubricForMember(..., allCore)`), so a genre
-  night's Humor is a plain slider rather than something to opt into. Cinephile
+  night's Humor is a plain row rather than something to opt into. Cinephile
   groups keep the full per-member machinery, untouched. A Cinephile in a
   Normie group scores that group's three: the group's call, and the point.
   Switching a group's mode is owner-only and re-seeds every member (a DB
   trigger on the column, so no path can change the mode without re-seeding);
-  the two-step coral confirm names the cost. Past rounds keep their snapshots.
+  the two-step confirm names the cost. Past rounds keep their snapshots.
 - Every title shows BOTH crowds. `title_mode_scores` /
   `title_mode_histogram` bucket raters by their CURRENT mode and score each
   rater under their own mode's weights — your ratings follow you when you
@@ -674,6 +805,41 @@ baseline function grant, which is exactly how an open endpoint shipped on
 2026-07-25.
 
 ## Changelog
+
+- 2026-12-24 (House Lights, the whole app): a new identity, not a tune-up. The
+  owner called the old look vibecoded, saw three directions as comps and picked
+  this one. Everything above "Rubric cadence" was rewritten; the product laws
+  from there on were not touched. Replaced: the palette, the type, every card,
+  pill, border, shadow and gradient, the score ramp, the ring, the slider thumb.
+  Every screen and sheet was rebuilt on the parts listed above.
+  Easier to get around: five words along the bottom, no More sheet, no icon to
+  guess at. A night is a page of its own with an address, so every door to it
+  opens the same place. You and a group's settings are the same list of lines.
+  A title page has one main button instead of six. Discover opens on five
+  shelves; the rest are words until you ask. A film link opens with no account.
+  New: the Yardstick, the Shape and the Empty Chair (their own section above).
+  A person can be blocked from their own page. A called-off round offers the way
+  to the right film.
+  The older law "a Mashed is always teal" went with the old look: a Mashed is
+  always the black condensed number with its name beside it.
+  Considered/rejected: tab icons (each one needed its word anyway); lighting a
+  page for anything but a revealed night (light would stop meaning something);
+  showing the Yardstick before a row is touched (it would suggest a number);
+  letting a line be redrawn after the Reveal (everyone would drift to the
+  group's); any tally of good guesses.
+  Not part of this: the website and the App Store screenshots, which still wear
+  the old look, and the app icon, which stays as it is. The launch screens are
+  the house teal now, flat, so launch and the app's first screen are one.
+  Requested vs delivered: a re-direction was asked for and a re-direction was
+  built.
+  Reviewed against the old version by three readers before release. The worst of
+  what they found: scrolling the scorecard could set scores, a sealed night
+  could wait for good on names that never loaded, the browser's Back left the
+  solo card and its scores, and a first "Ask to join" or first message was
+  refused with nothing to agree to. All fixed.
+  Browser verify: headless at 390x844, 320x568, 768 and 1440 wide, and with
+  reduced motion; every page and a whole round with three people; screenshots
+  read. Not yet on a phone.
 
 - 2026-12-04 (fresh eyes, parts 2 and 3: the rest of the app): the same pass
   carried through Discover, messages, playlists and the sheets, Profile, the

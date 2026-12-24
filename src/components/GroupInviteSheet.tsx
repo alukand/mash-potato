@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { Sheet } from './Sheet'
+import { Sheet, SheetHead } from './Sheet'
 import {
   createSession,
   fetchGenreRubricsOf,
@@ -7,34 +7,41 @@ import {
   fetchLatestSession,
   hasGroupRatedTitle,
 } from '../lib/api'
-import type { GroupInfo, GroupRubricRow, NewTitle } from '../lib/api'
+import type { GroupInfo, GroupRubricRow, NewTitle, SessionInfo } from '../lib/api'
 import type { MemberRubric } from '../lib/rubricCatalog'
-import { TASTE_MODES } from '../lib/rubricCatalog'
 import { genreDef, genreForTitle, resolveGenreRound } from '../lib/genres'
 import { readRecentGroupIds, touchRecentGroup } from '../lib/activeGroup'
-import { partTitleName } from '../lib/titleParts'
-import { CtaButton, GroupMark, fieldClassSm } from './ui'
+import { partTitleName, samePart } from '../lib/titleParts'
+import { Action, CtaButton, GroupMark, Problem, fieldClass } from './ui'
 import { RubricReceipt } from './RubricReceipt'
+import { saidWhy } from '../lib/saidWhy'
 
 interface GroupInviteSheetProps {
   groups: GroupInfo[]
+  /**
+   * The group the button that opened this already named. The sheet opens on it,
+   * with the others one tap away. Without it, more than one group is a question.
+   */
+  startWith?: string
   userId: string
   title: NewTitle
   /** TMDB genre ids, in TMDB's order: they pick the round's genre ([] for manual entries). */
   genreIds: number[]
   /** A round was created for this group; the caller navigates to it. */
-  onStarted: (groupId: string) => void
+  onStarted: (groupId: string, sessionId: string) => void
   /** The picked group is mid-round: go to that round instead. */
-  onOpenRound?: (groupId: string) => void
+  onOpenRound?: (groupId: string, sessionId: string) => void
   onClose: () => void
 }
 
-// "Invite" always asks WHICH group: recently engaged groups float to the top,
-// the list is searchable, and picking one shows that group's rubric receipt
-// (with genre opt-outs) before the round starts. No screen assumes the
-// last-active group anymore.
+/**
+ * Start a round on a title: with which group, on what card. No screen starts
+ * one for a group it has not named, and the card shown is the card the round
+ * freezes.
+ */
 export function GroupInviteSheet({
   groups,
+  startWith,
   userId,
   title,
   genreIds,
@@ -45,7 +52,7 @@ export function GroupInviteSheet({
   const [query, setQuery] = useState('')
   // One group is no choice: the sheet opens on it (the effect below loads it).
   const [selected, setSelected] = useState<GroupInfo | null>(
-    groups.length === 1 ? groups[0] : null,
+    groups.length === 1 ? groups[0] : (groups.find((g) => g.id === startWith) ?? null),
   )
   const selectionRequest = useRef(0)
   // null = the selected group's rubric + round state are still loading.
@@ -55,13 +62,15 @@ export function GroupInviteSheet({
   const [rubricFailed, setRubricFailed] = useState(false)
   // Each member's own rubric for the round's genre (absent: the standard).
   const [genreRubrics, setGenreRubrics] = useState<Map<string, GroupRubricRow[] | null>>(new Map())
-  const [blindLive, setBlindLive] = useState(false)
-  // This group already revealed a round on this title: the CTA becomes
-  // "Rate it again" and the copy promises the old night survives.
+  /** The picked group's open round, when it is already in the middle of one. */
+  const [live, setLive] = useState<SessionInfo | null>(null)
+  // This group already revealed a round on this title: the copy promises the
+  // old night survives.
   const [ratedBefore, setRatedBefore] = useState(false)
   const [starting, setStarting] = useState(false)
   const [error, setError] = useState<string | null>(null)
 
+  // Recently engaged groups float to the top.
   const recents = useMemo(() => readRecentGroupIds(), [])
   const ordered = useMemo(() => {
     const rank = new Map(recents.map((id, i) => [id, i]))
@@ -80,7 +89,7 @@ export function GroupInviteSheet({
     setSelected(g)
     setRubrics(null)
     setRubricFailed(false)
-    setBlindLive(false)
+    setLive(null)
     setRatedBefore(false)
     setError(null)
     const [rows, latest, rated] = await Promise.all([
@@ -108,12 +117,12 @@ export function GroupInviteSheet({
     }
     setGenreRubrics(own)
     setRubrics(rows)
-    setBlindLive(latest?.state === 'blind')
+    setLive(latest?.state === 'blind' ? latest : null)
     setRatedBefore(rated)
   }
 
   useEffect(() => {
-    if (groups.length === 1) void selectGroup(groups[0])
+    if (selected) void selectGroup(selected)
     // once, on open: the sheet's groups do not change under it
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
@@ -143,179 +152,128 @@ export function GroupInviteSheet({
       // it lands in the catch below and nothing starts.
       const latest = await fetchLatestSession(selected.id)
       if (latest?.state === 'blind') {
-        // The note under the button says why, and offers the way there.
-        setBlindLive(true)
+        // The sheet now says why, and its button is the way there.
+        setLive(latest)
         setStarting(false)
         return
       }
       // The full resolved rubric ships in the snapshot, with its genre;
       // whether to rate another genre's extra is each member's own call.
       const rubric = receiptEntries.map((e) => ({ key: e.key, label: e.label, weight: e.weight }))
-      await createSession(selected.id, userId, title, rubric, roundGenre)
+      const started = await createSession(selected.id, userId, title, rubric, roundGenre)
       touchRecentGroup(selected.id)
-      onStarted(selected.id)
+      onStarted(selected.id, started.id)
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Could not start the session')
+      setError(saidWhy(err, 'Could not start the round. Check your connection and try again.'))
       setStarting(false)
     }
   }
 
+  const name = title.part ? partTitleName(title.name, title.part) : title.name
+  // a round typed in by hand has no TMDB id to compare
+  const sameTitle =
+    live !== null &&
+    live.titleTmdbId !== null &&
+    live.titleTmdbId === title.tmdbId &&
+    live.mediaType === title.mediaType &&
+    samePart(live.titlePart, title.part)
+
   return (
-    <Sheet label="Invite a group" onClose={onClose}>
-      <div className="flex items-start justify-between gap-3">
-        <div className="min-w-0">
-          <h2 className="font-display text-[20px] font-semibold leading-tight">
-            {selected ? `Invite ${selected.name}` : 'Invite a group'}
-          </h2>
-          {/* Truncate the TITLE, not the sentence: `truncate` on the whole
-              <p> let a long name eat the explanation of what this does. */}
-          <p className="mt-0.5 text-[13px] leading-snug text-muted">
-            <span className="block truncate font-medium">
-              {title.part ? partTitleName(title.name, title.part) : title.name}
-              {title.year ? ` (${title.year})` : ''}
-            </span>
-            scored blind until the Reveal
-          </p>
-        </div>
-        <button
-          type="button"
-          data-sheet-close
-          aria-label="Close"
-          className="grid h-11 w-11 shrink-0 place-items-center rounded-full border border-line text-muted transition-colors hover:text-text"
-        >
-          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" aria-hidden>
-            <path d="M6 6l12 12M18 6 6 18" />
-          </svg>
-        </button>
-      </div>
+    <Sheet label="Score it with a group" onClose={onClose}>
+      <SheetHead note={selected ? `${name}. Everyone scores blind until the Reveal.` : name}>
+        {selected ? `Score it with ${selected.name}` : 'Score it with which group?'}
+      </SheetHead>
 
       {!selected ? (
         <>
           {groups.length > 4 && (
-            <input
-              type="text"
-              value={query}
-              onChange={(e) => setQuery(e.target.value)}
-              placeholder="Search your groups…"
-              aria-label="Search your groups"
-              className={`mt-4 w-full ${fieldClassSm}`}
-            />
+            <div className="bleed-x mb-3">
+              <input
+                type="text"
+                value={query}
+                onChange={(e) => setQuery(e.target.value)}
+                placeholder="Search your groups"
+                aria-label="Search your groups"
+                className={fieldClass}
+                style={{ minHeight: 60, paddingInline: 20 }}
+              />
+            </div>
           )}
-          <ul className="mt-3 divide-y divide-line/50">
+          <ul className="bleed-x flex flex-col gap-0.5">
             {shown.map((g) => (
               <li key={g.id}>
                 <button
                   type="button"
                   onClick={() => void selectGroup(g)}
-                  className="group flex w-full items-center gap-3 py-3 text-left transition-colors active:bg-surface-2"
+                  className="flex w-full items-center gap-4 bg-surface text-left active:bg-surface-2"
                 >
-                  <GroupMark
-                    groupId={g.id}
-                    name={g.name}
-                    size={34}
-                    className="transition-transform group-active:scale-95"
-                  />
-                  <span className="min-w-0 flex-1 truncate text-[15px] font-semibold transition-colors group-hover:text-teal">
-                    {g.name}
-                  </span>
-                  {recentSet.has(g.id) && (
-                    <span className="shrink-0 font-mono text-[9px] uppercase tracking-[0.14em] text-muted">
-                      Recent
-                    </span>
-                  )}
+                  <GroupMark groupId={g.id} name={g.name} size={64} />
+                  <span className="t-h3 min-w-0 flex-1 break-words py-2.5">{g.name}</span>
+                  {recentSet.has(g.id) && <span className="t-small shrink-0 pr-5 text-muted">Lately</span>}
                 </button>
               </li>
             ))}
-            {shown.length === 0 && (
-              <li className="py-4 text-[13px] leading-snug text-muted">
-                No group by that name.
-              </li>
-            )}
           </ul>
+          {shown.length === 0 && <p className="t-body text-muted">No group by that name.</p>}
         </>
       ) : (
-        <div className="mt-4">
-          {/* with one group there is no list to go back to */}
-          {groups.length > 1 && (
-            <button
-              type="button"
-              onClick={() => { selectionRequest.current++; setSelected(null) }}
-              className="flex items-center gap-1.5 font-mono text-[11px] uppercase tracking-[0.14em] text-muted transition-colors hover:text-text"
-            >
-              <svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden>
-                <path d="m15 5-7 7 7 7" />
-              </svg>
-              All groups
-            </button>
-          )}
+        <>
           {rubricFailed ? (
             // No receipt and no Start control: a round started now would
             // snapshot the default rubric, not this group's.
-            <div className="py-4">
-              <p role="alert" className="text-[13px] leading-snug text-coral">
-                Could not load the rubric.
-              </p>
-              <button
-                type="button"
-                onClick={() => void selectGroup(selected)}
-                className="mt-3 min-h-11 rounded-full border border-line px-4 text-[13px] font-semibold text-muted transition-colors hover:border-teal/50 hover:text-text"
-              >
-                Try again
-              </button>
-            </div>
+            <Problem className="bleed-x" onRetry={() => void selectGroup(selected)}>
+              Could not load what {selected.name} scores on.
+            </Problem>
           ) : rubrics === null ? (
-            <p className="py-6 text-center text-[13px] text-muted">Loading the rubric…</p>
+            <p role="status" className="t-body py-2 text-muted">
+              Getting the group's card…
+            </p>
+          ) : live !== null ? (
+            <p className="t-body">
+              {sameTitle
+                ? `${selected.name} already has a round open on it.`
+                : `${selected.name} is still scoring ${live.titleName}. One round at a time: finish that one first.`}
+            </p>
           ) : (
             <>
-              <p className="mt-3 font-mono text-[10px] uppercase tracking-[0.16em] text-teal">
-                {TASTE_MODES[selected.tasteMode].plural}
-              </p>
               <RubricReceipt
-                className="mt-2"
-                title={roundGenre ? `Scored as ${genreDef(roundGenre).label}` : "Tonight's rubric"}
+                title={roundGenre ? `Scored as ${genreDef(roundGenre).label}` : 'What you score'}
                 entries={receiptEntries}
                 extrasAreOptIn={selected.tasteMode !== 'casual'}
               />
-              <CtaButton
-                onClick={() => void handleStart()}
-                disabled={starting || blindLive}
-                className="mt-4 w-full py-3.5 text-[14px] disabled:opacity-50"
-              >
-                {starting
-                  ? 'Starting…'
-                  : ratedBefore
-                    ? `Rate it again with ${selected.name}`
-                    : `Invite ${selected.name} to score it blind`}
-              </CtaButton>
-              {blindLive ? (
-                <div className="mt-2 text-center">
-                  <p className="font-mono text-[10px] text-muted">
-                    Finish {selected.name}'s current blind round first.
-                  </p>
-                  {onOpenRound && (
-                    <button
-                      type="button"
-                      onClick={() => onOpenRound(selected.id)}
-                      className="min-h-11 px-4 text-[13px] font-semibold text-teal transition-colors hover:text-text"
-                    >
-                      Go to that round
-                    </button>
-                  )}
-                </div>
-              ) : ratedBefore ? (
-                <p className="mt-2 text-center font-mono text-[10px] text-muted">
-                  {selected.name} has mashed this one before. A fresh blind
-                  round starts; the old night stays in the log.
+              {ratedBefore && (
+                <p className="t-body mt-3 text-muted">
+                  {selected.name} has scored it before. This starts a fresh round, and the old night stays in the log.
                 </p>
-              ) : null}
+              )}
             </>
           )}
-          {error && (
-            <p role="alert" className="mt-2 text-[13px] leading-snug text-coral">
-              {error}
-            </p>
+          {/* with one group there is no list to go back to */}
+          {groups.length > 1 && (
+            <Action
+              className="mt-2"
+              onClick={() => {
+                selectionRequest.current++
+                setSelected(null)
+              }}
+            >
+              Another group
+            </Action>
           )}
-        </div>
+          {error && <Problem className="bleed-x mt-3">{error}</Problem>}
+          {/* the one thing to do here: start it, or go to the one that is open */}
+          {rubrics !== null && !rubricFailed && (live === null || onOpenRound) && (
+            <CtaButton
+              bleed
+              arrow
+              disabled={starting}
+              onClick={() => (live !== null ? onOpenRound?.(selected.id, live.id) : void handleStart())}
+              className={error ? 'mt-0.5' : groups.length > 1 ? 'mt-2' : 'mt-6'}
+            >
+              {live !== null ? 'Go to that round' : starting ? 'Starting…' : ratedBefore ? 'Start a new round' : 'Start the round'}
+            </CtaButton>
+          )}
+        </>
       )}
     </Sheet>
   )

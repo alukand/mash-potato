@@ -1,8 +1,10 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import type { ReactNode } from 'react'
-import { analyze, categoryStat, formatScore } from '../lib/scoring'
-import type { CategoryScores, CategoryStat, MemberScorecard } from '../lib/scoring'
-import { scoreColor } from '../lib/scoreColor'
+import { analyze, categoryStat, formatScore, memberWeightedScore } from '../lib/scoring'
+import type { CategoryScores, MemberScorecard } from '../lib/scoring'
+import { revealHeadline } from '../lib/revealHeadline'
+import { useGround } from '../lib/ground'
+import { useBackdrop } from '../hooks/useBackdrop'
 import { weightsFromRubric } from '../lib/mapping'
 import {
   backfillCategoryScore,
@@ -11,32 +13,45 @@ import {
   fetchGenreRubricsOf,
   fetchGroupRubrics,
   fetchLatestSession,
+  fetchMyBlocks,
   fetchMyGenreRubrics,
   fetchSessionById,
   fetchTitleDetail,
   lateScoreSession,
   onSessionChange,
-  posterUrl,
 } from '../lib/api'
 import type { GroupInfo, GroupRubricRow, MemberInfo, SessionInfo } from '../lib/api'
 import { colorForMember } from '../lib/palette'
 import { touchRecentGroup } from '../lib/activeGroup'
 import { catalogCategory, mashRubrics, splitRubricForMember } from '../lib/rubricCatalog'
-import { genreDef, genreForTitle, resolveGenreRound, roundRowsFor } from '../lib/genres'
+import { genreForTitle, resolveGenreRound, roundRowsFor } from '../lib/genres'
 import type { GenreKey } from '../lib/genres'
 import type { MemberRubric } from '../lib/rubricCatalog'
+import { Ask } from './Ask'
 import { Avatar } from './avatars'
-import { CtaButton, ExtraCategoryChips, ScoreSliderRow, fieldClassSm } from './ui'
+import { Action, Arrow, BackButton, CtaButton, ExtraCategoryChips, Problem, SectionTitle } from './ui'
+import { BigNumber } from './BigNumber'
+import { Still } from './Film'
+import { Headline } from './Headline'
+import { Mascot } from './Mascot'
+import { LockBand, OneSentence, ScoringTop } from './ScoringParts'
+import { WhoGaveWhat } from './WhoGaveWhat'
+import { ScoreRow, ScoreRows } from './ScoreRows'
+import { unscored, withScore } from '../lib/scoreCard'
+import type { SessionRubricEntry } from '../lib/mapping'
+import { RoundLines } from './RoundLines'
+import { EmptyChair, EnvelopeNote } from './EmptyChair'
+import { markKey } from '../lib/yardstick'
 import { RoundScorer } from './RoundScorer'
 import { ShareRevealSheet } from './ShareRevealSheet'
-import { ScoreRing } from './ScoreRing'
 import { MashMath } from './MashMath'
-import { LoadingCards, RevealBurst } from './Moments'
+import { LoadingCards } from './Moments'
 import { RoundGames } from './RoundGames'
 import { refreshRewards } from '../lib/rewardsStore'
 import { clearScoreDraft, readScoreDraft, writeScoreDraft } from '../lib/scoreDraft'
 import type { TitlePart } from '../lib/titleParts'
 import type { OpenTitle } from '../lib/urlState'
+import { saidWhy } from '../lib/saidWhy'
 
 interface SessionPanelProps {
   group: GroupInfo
@@ -48,8 +63,8 @@ interface SessionPanelProps {
   startRound: ReactNode
   /** "Start the next round" tapped on a revealed panel. */
   onStartNext: () => void
-  /** A re-rate round started: jump the view back to the (new) latest round. */
-  onViewLatest?: () => void
+  /** "Rate it again" made a new blind round: show that one. */
+  onRerated?: (sessionId: string) => void
   /** Open the title's discussion on this group's thread (the debrief). */
   onDiscuss?: (
     tmdbId: number,
@@ -69,14 +84,12 @@ interface SessionPanelProps {
   onRoundChanged?: () => void
   /** A Reveal was refused as "not everyone is in": refetch the member list. */
   onRosterStale?: () => void
+  onBack: () => void
 }
 
-// The group's latest session, live: blind rounds show invite + lock progress,
-// and the moment the reveal fires (realtime) the full Mashed layout drops in.
-// Lives on the GROUP tab — Home is the cross-group dashboard.
-
-/** Position of a 1..10 score along the plot track, as a percentage. */
-const pct = (score: number) => ((score - 1) / 9) * 100
+// One night: the blind card while the round is open, and the moment the Reveal
+// fires (realtime) the lights come up on the same page. The ground follows:
+// lit only once this member may see the scores.
 
 /** Category-aware debrief seeds: name the split, then ask why (every part of
  *  a movie is a choice someone made; the thread is where you defend your read
@@ -99,65 +112,17 @@ const discussSeedFor = (key: string, label: string) =>
   (DISCUSS_SEEDS[key] ?? ((l: string) => `Split over ${l}. Defend your take…`))(label)
 
 /**
- * Which headline the Reveal is making. ONE source of truth for the branching,
- * rendered two ways: as colored JSX on screen, as flat text on the shareable
- * card. The awkward case is real — when one category wins BOTH crowns, naming
- * a united AND a split category produces "United on Story. Split over Story."
- * — so the branch has to be decided once, not re-derived per renderer.
- */
-type RevealHeadline =
-  | { kind: 'sweptAgree' }
-  | { kind: 'sweptSplit'; range: number }
-  | {
-      kind: 'split'
-      united: string
-      contested: string
-      // The words follow the size of the gaps: "United" on a 4-point range or
-      // "Split" over a 1-point one would contradict the numbers under them.
-      unitedLead: 'United on' | 'Closest on'
-      contestedLead: 'Split over' | 'Barely apart, even on'
-    }
-
-function revealHeadline(
-  united: CategoryStat,
-  contested: CategoryStat,
-  labelFor: (key: string) => string,
-): RevealHeadline {
-  if (united.category !== contested.category) {
-    return {
-      kind: 'split',
-      united: labelFor(united.category),
-      contested: labelFor(contested.category),
-      unitedLead: united.range >= 3 ? 'Closest on' : 'United on',
-      contestedLead: contested.range <= 1 ? 'Barely apart, even on' : 'Split over',
-    }
-  }
-  return contested.range === 0
-    ? { kind: 'sweptAgree' }
-    : { kind: 'sweptSplit', range: contested.range }
-}
-
-function headlineText(h: RevealHeadline): string {
-  if (h.kind === 'sweptAgree') return 'Same wavelength, every category.'
-  if (h.kind === 'sweptSplit') return `Split by ${h.range}, every category.`
-  return `${h.unitedLead} ${h.united}. ${h.contestedLead} ${h.contested}.`
-}
-
-/** A range in words: "1 point apart", "7 points apart". */
-const pointsApart = (range: number) => `${range} ${range === 1 ? 'point' : 'points'} apart`
-
-/**
- * The late card's starting sliders: your categories at the midpoint unless
- * `from` already scored them, and an extra only when it did. Keys the round's
- * rubric does not carry are left behind.
+ * The late card's starting scores: whatever `from` already holds for this
+ * round's rubric, and nothing made up for the rest.
  */
 function seedLateScores(
   split: { core: { key: string }[]; extras: { key: string }[] },
   from: CategoryScores | undefined,
 ): CategoryScores {
   const scores: CategoryScores = {}
-  for (const e of split.core) scores[e.key] = typeof from?.[e.key] === 'number' ? from[e.key] : 5
-  for (const e of split.extras) if (typeof from?.[e.key] === 'number') scores[e.key] = from[e.key]
+  for (const e of [...split.core, ...split.extras]) {
+    if (typeof from?.[e.key] === 'number') scores[e.key] = from[e.key]
+  }
   return scores
 }
 
@@ -168,13 +133,14 @@ export function SessionPanel({
   viewSessionId = null,
   startRound,
   onStartNext,
-  onViewLatest,
+  onRerated,
   onDiscuss,
   onOpenTitle,
   onGamesSettled,
   refreshTick,
   onRoundChanged,
   onRosterStale,
+  onBack,
 }: SessionPanelProps) {
   // Normie groups share one rubric, so nothing is an opt-in extra there.
   const isCasual = group.tasteMode === 'casual'
@@ -199,6 +165,7 @@ export function SessionPanel({
   const [cardsOf, setCardsOf] = useState<{ sessionId: string; cards: MemberScorecard[] } | null>(null)
   const scorecards = session && cardsOf?.sessionId === session.id ? cardsOf.cards : undefined
   const [memberRubrics, setMemberRubrics] = useState<MemberRubric[]>([])
+  const [blocked, setBlocked] = useState<ReadonlySet<string>>(() => new Set())
   // My own genre rubrics: which categories are "mine" on a genre's card.
   const [myGenreRubrics, setMyGenreRubrics] = useState<Map<GenreKey, GroupRubricRow[] | null>>(new Map())
   const [error, setError] = useState<string | null>(null)
@@ -208,6 +175,8 @@ export function SessionPanel({
   // ---- living reveal: late scoring + category backfill ----
   const [lateOpen, setLateOpen] = useState(false)
   const [lateScores, setLateScores] = useState<CategoryScores>({})
+  /** Opt-in extras switched on for the late card, scored or not. */
+  const [lateAdded, setLateAdded] = useState<ReadonlySet<string>>(new Set())
   const [lateLine, setLateLine] = useState('')
   const [lateBusy, setLateBusy] = useState(false)
   // The sliders opened on a card kept on this device (lib/scoreDraft). The
@@ -250,6 +219,7 @@ export function SessionPanel({
               fetchAllScorecards(s.id),
               fetchGroupRubrics(group.id).catch((): MemberRubric[] => []),
               fetchMyGenreRubrics(userId).catch(() => new Map<GenreKey, GroupRubricRow[] | null>()),
+              fetchMyBlocks().catch(() => []),
             ])
           : null
       if (seq !== loadSeq.current) return
@@ -269,6 +239,7 @@ export function SessionPanel({
         // so the old round's sliders never paint a frame against the new one.
         setLateOpen(false)
         setLateScores({})
+        setLateAdded(new Set())
         setLateLine('')
         setLateRestored(false)
         draftTake.current = ''
@@ -276,21 +247,23 @@ export function SessionPanel({
         setActionError(null)
       }
       if (s && revealed) {
-        const [cards, rubrics, mine] = revealed
+        const [cards, rubrics, mine, blocks] = revealed
         setCardsOf({ sessionId: s.id, cards })
         setMemberRubrics(rubrics)
         setMyGenreRubrics(mine)
+        setBlocked(new Set(blocks.map((b) => b.userId)))
         setGamesKey((k) => k + 1)
-        // Sealed for you, and the card you were filling in when the group went
-        // ahead is still on this device: open the sliders on it. Read once, as
-        // the round turns up revealed; from then on the sliders are yours.
+        // Sealed for you: the page IS your card, so it opens on the rows. The
+        // card you were filling in when the group went ahead may still be on
+        // this device (or saved, never locked): it starts from that. Read once,
+        // as the round turns up revealed; from then on the rows are yours.
         if (changed && !cards.some((c) => c.locked)) {
-          const draft = readScoreDraft(s.id, userId)
+          const kept = readScoreDraft(s.id, userId)
           const rubric = s.rubric ?? []
-          if (
-            draft &&
-            (rubric.some((e) => draft.scores[e.key] !== undefined) || draft.oneLiner.trim() !== '')
-          ) {
+          const draft =
+            kept && (rubric.some((e) => kept.scores[e.key] !== undefined) || kept.oneLiner.trim() !== '') ? kept : null
+          const saved = cards.find((c) => c.memberId === userId)
+          {
             const rows = roundRowsFor({
               usual: rubrics.find((m) => m.userId === userId)?.rows ?? null,
               own: s.genre ? mine.get(s.genre) : null,
@@ -298,11 +271,11 @@ export function SessionPanel({
               snapshot: rubric,
               casual: isCasual,
             })
-            setLateScores(seedLateScores(splitRubricForMember(rubric, rows, isCasual), draft.scores))
+            setLateScores(seedLateScores(splitRubricForMember(rubric, rows, isCasual), draft?.scores ?? saved?.scores))
             // In a takes round the late card has no one-liner field to show it in.
-            setLateLine(s.takesMode === 'off' ? draft.oneLiner.slice(0, 140) : '')
-            draftTake.current = draft.take
-            setLateRestored(true)
+            setLateLine(s.takesMode === 'off' ? (draft?.oneLiner ?? saved?.oneLiner ?? '').slice(0, 140) : '')
+            draftTake.current = draft?.take ?? ''
+            setLateRestored(draft !== null)
             setLateOpen(true)
           }
         }
@@ -311,7 +284,7 @@ export function SessionPanel({
       if (sameTarget && changed) roundChanged.current?.()
     } catch (err) {
       if (seq !== loadSeq.current) return
-      setError(err instanceof Error ? err.message : 'Load failed')
+      setError(saidWhy(err, 'This night could not load.'))
     }
   }, [group.id, viewSessionId, userId, isCasual])
 
@@ -327,7 +300,7 @@ export function SessionPanel({
       await load()
       setLateOpen(false)
     } catch (err) {
-      setActionError(err instanceof Error ? err.message : 'Could not add your scores')
+      setActionError(saidWhy(err, 'Your scores did not go in. Try again.'))
     } finally {
       setLateBusy(false)
     }
@@ -344,7 +317,7 @@ export function SessionPanel({
       await backfillCategoryScore(sessionId, key, score)
       await load()
     } catch (err) {
-      setActionError(err instanceof Error ? err.message : 'Could not save that score')
+      setActionError(saidWhy(err, 'That score did not save. Try again.'))
     } finally {
       setBackfillBusy(null)
     }
@@ -356,7 +329,6 @@ export function SessionPanel({
   async function handleRerate(s: SessionInfo) {
     setRerateBusy(true)
     setRerateError(null)
-    setConfirmRerate(false)
     try {
       const latest = await fetchLatestSession(group.id)
       if (latest?.state === 'blind') {
@@ -379,7 +351,7 @@ export function SessionPanel({
           : new Map<string, GroupRubricRow[] | null>()
       const rubric = resolveGenreRound({ memberRubrics, genreRubrics: own, genre, genreIds, casual: isCasual })
         .map((e) => ({ key: e.key, label: e.label, weight: e.weight }))
-      await createSession(
+      const started = await createSession(
         group.id,
         userId,
         {
@@ -396,9 +368,9 @@ export function SessionPanel({
       )
       touchRecentGroup(group.id)
       if (!viewSessionId) await load()
-      onViewLatest?.()
+      onRerated?.(started.id)
     } catch (err) {
-      setRerateError(err instanceof Error ? err.message : 'Could not start the round')
+      setRerateError(saidWhy(err, 'The round could not start. Try again.'))
     } finally {
       setRerateBusy(false)
     }
@@ -432,9 +404,11 @@ export function SessionPanel({
     celebrateSession === session.id &&
     scorecards !== undefined &&
     scorecards.some((c) => c.locked)
-  useEffect(() => {
+  // The lights come up on the picture, wherever the page was when they did.
+  useLayoutEffect(() => {
     if (!celebrating) return
-    const id = setTimeout(() => setCelebrateSession(null), 1500)
+    window.scrollTo(0, 0)
+    const id = setTimeout(() => setCelebrateSession(null), 1700)
     return () => clearTimeout(id)
   }, [celebrating])
 
@@ -459,40 +433,60 @@ export function SessionPanel({
     writeScoreDraft(lateDraftFor, userId, { scores: lateScores, oneLiner: lateLine, take: draftTake.current })
   }, [lateDraftFor, lateScores, lateLine, userId])
 
+  // The film's own colour, and up only once the scores are this member's to see.
+  const lightsUp =
+    session?.state === 'revealed' && scorecards !== undefined && scorecards.some((c) => c.locked)
+  useGround(session?.posterPath, lightsUp ? 'up' : 'down')
+  const backdrop = useBackdrop(session?.titleTmdbId ?? null, session?.mediaType ?? 'movie')
+
   const memberName = (id: string) =>
     id === userId
       ? 'You'
       : (members.find((m) => m.userId === id)?.displayName ?? 'Member')
 
+  const plainTop = (
+    <div className="pt-safe pb-6">
+      <BackButton onClick={onBack} />
+    </div>
+  )
+  const loading = (
+    <>
+      {plainTop}
+      <LoadingCards label="Getting the night ready…" />
+    </>
+  )
+
   if (error && session === undefined) {
     // Only while nothing has loaded. A failed background reload keeps the
     // round that is already on screen; the next ping or resume tries again.
     return (
-      <div className="mp-rise py-6 text-center">
-        <p role="alert" className="text-[13px] leading-snug text-coral">
-          {error}
-        </p>
-        <button
-          type="button"
-          onClick={() => {
+      <>
+        {plainTop}
+        <Problem
+          className="bleed-x"
+          onRetry={() => {
             setError(null)
             void load()
+            // whatever stopped the night probably stopped its names as well
+            onRosterStale?.()
           }}
-          className="mt-3 rounded-full border border-line px-5 py-2.5 text-[12px] font-semibold text-muted transition-colors hover:text-text active:bg-surface-2"
         >
-          Try again
-        </button>
-      </div>
+          {error}
+        </Problem>
+      </>
     )
   }
 
-  if (session === undefined) {
-    return <LoadingCards label="Getting your round ready…" />
-  }
+  if (session === undefined) return loading
 
-  // ---- no sessions yet: the start-a-round block takes the stage -----------
+  // ---- called off, or nothing here yet ------------------------------------
   if (session === null) {
-    return <>{startRound}</>
+    return (
+      <>
+        {plainTop}
+        {startRound}
+      </>
+    )
   }
 
   // ---- blind round in progress: score it right here -----------------------
@@ -505,14 +499,13 @@ export function SessionPanel({
         userId={userId}
         onChanged={() => load()}
         onRosterStale={onRosterStale}
+        onBack={onBack}
       />
     )
   }
 
   // ---- revealed: the Mashed result -----------------------------------------
-  if (scorecards === undefined) {
-    return <LoadingCards label="Getting your round ready…" />
-  }
+  if (scorecards === undefined) return loading
   const locked = scorecards.filter((s) => s.locked)
   // A draft the viewer saved blind but never locked: seed the sliders with it
   // so those scores aren't silently replaced by flat 5s.
@@ -527,126 +520,98 @@ export function SessionPanel({
     snapshot: session.rubric ?? [],
     casual: isCasual,
   })
-  const toggleLateExtra = (key: string) =>
-    setLateScores((prev) => {
-      if (prev[key] !== undefined) {
+  const lateExtraOn = (key: string) => lateScores[key] !== undefined || lateAdded.has(key)
+  const toggleLateExtra = (key: string) => {
+    const on = lateExtraOn(key)
+    setLateAdded((prev) => {
+      const next = new Set(prev)
+      if (on) next.delete(key)
+      else next.add(key)
+      return next
+    })
+    if (on) {
+      setLateScores((prev) => {
         const next = { ...prev }
         delete next[key]
         return next
-      }
-      return { ...prev, [key]: 5 }
-    })
-  // The way forward, on the revealed footer and under the sealed card alike:
-  // a member the round went ahead without can still start the next one.
-  const startNext = (
-    <CtaButton onClick={onStartNext} className="w-full py-3.5 text-[14px]">
-      Start the next round
-    </CtaButton>
-  )
-  if (locked.length === 0) {
-    // Revealed, but SEALED for you: RLS hides everyone's scores until your
-    // own card is locked, so scoring here is still genuinely blind.
-    const sealedRubric = session.rubric ?? []
-    const sealedSplit = splitRubricForMember(sealedRubric, myLateRows, isCasual)
-    const sealedEntries = [
-      ...sealedSplit.core,
-      ...sealedSplit.extras.filter((e) => lateScores[e.key] !== undefined),
-    ]
+      })
+    }
+  }
+  const titleKey = markKey({
+    titleId: session.titleId,
+    tmdbId: session.titleTmdbId,
+    mediaType: session.mediaType,
+    part: session.titlePart,
+  })
+  /** The late card, wherever it opens: on a sealed night, or under a Reveal. */
+  const lateCard = (split: { core: SessionRubricEntry[]; extras: SessionRubricEntry[] }, submit: string, busyLabel: string) => {
+    const entries = [...split.core, ...split.extras.filter((e) => lateExtraOn(e.key))]
     return (
       <>
-      <section className="mp-rise mp-card rounded-[26px] p-6">
-        <div className="flex items-center justify-between gap-2">
-          <p className="font-mono text-[10px] uppercase tracking-[0.2em] text-muted">
-            {session.mediaType === 'movie' ? 'Film' : 'TV'}
-            {session.titleYear ? ` ${session.titleYear}` : ''}
+        <ScoreRows
+          entries={entries}
+          scores={lateScores}
+          showWeights={!isCasual}
+          disabled={lateBusy}
+          userId={userId}
+          titleKey={titleKey}
+          onScore={(key, v) => setLateScores((prev) => withScore(prev, key, v))}
+        />
+        {/* In a takes round the take replaces the sentence. */}
+        {session.takesMode === 'off' && (
+          <OneSentence id="late-one-liner" value={lateLine} disabled={lateBusy} onChange={setLateLine} />
+        )}
+        <ExtraCategoryChips
+          extras={split.extras}
+          isOn={lateExtraOn}
+          disabled={lateBusy}
+          onToggle={toggleLateExtra}
+          className="py-7"
+        />
+        {actionError && <Problem className="bleed-x mt-0.5">{actionError}</Problem>}
+        <LockBand left={unscored(entries, lateScores)} disabled={lateBusy} onLock={() => void handleLateScore(session.id)}>
+          {lateBusy ? busyLabel : submit}
+        </LockBand>
+      </>
+    )
+  }
+  if (locked.length === 0) {
+    // Revealed, but SEALED for you: RLS hides everyone's scores until your
+    // own card is locked, so scoring here is still genuinely blind, and the
+    // lights stay down.
+    const sealedRubric = session.rubric ?? []
+    const sealedSplit = splitRubricForMember(sealedRubric, myLateRows, isCasual)
+    const sealedEntries = [...sealedSplit.core, ...sealedSplit.extras.filter((e) => lateExtraOn(e.key))]
+    return (
+      <>
+        <ScoringTop
+          title={session.titleName}
+          tmdbId={session.titleTmdbId}
+          mediaType={session.mediaType}
+          posterPath={session.posterPath}
+          members={members}
+          userId={userId}
+          running={
+            Object.keys(lateScores).length > 0
+              ? memberWeightedScore(lateScores, weightsFromRubric(sealedRubric))
+              : null
+          }
+          set={sealedEntries.length - unscored(sealedEntries, lateScores).length}
+          total={sealedEntries.length}
+          onBack={onBack}
+        />
+        <div className="py-5">
+          <h2 className="t-h3">They went ahead without your card.</h2>
+          <p className="t-body mt-1.5 text-muted">
+            Their scores stay sealed until yours are in, then the Mashed counts you too.
+            {lateRestored && ' What you had set is still here.'}
           </p>
-          <span className="flex shrink-0 items-center gap-1.5 rounded-full border border-teal/30 bg-teal/10 px-2.5 py-1 font-mono text-[10px] font-semibold uppercase tracking-wide text-teal">
-            <svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round" aria-hidden>
-              <rect x="4" y="10" width="16" height="11" rx="2.5" />
-              <path d="M8 10V7a4 4 0 0 1 8 0v3" />
-            </svg>
-            Sealed
-          </span>
+          <EnvelopeNote sessionId={session.id} members={members} />
         </div>
-        <h2 className="mt-2 font-display text-[27px] font-semibold leading-[1.05]">
-          {session.titleName}
-        </h2>
-        {session.genre && (
-          <p className="mt-1.5 font-mono text-[10px] uppercase tracking-[0.14em] text-muted">
-            Scored as {genreDef(session.genre).label}
-          </p>
-        )}
-        <p className="mt-3 text-[13px] leading-snug text-muted">
-          The reveal is in, sealed for you until you score. Lock in your card and the
-          group's scores open up, with yours folded into the Mashed.
-        </p>
-        {lateOpen ? (
-          <>
-            {lateRestored && (
-              <p className="mt-2 text-[13px] leading-snug text-muted">
-                Your scores so far are still here.
-              </p>
-            )}
-            <div className="mt-2">
-              {sealedEntries.map((entry) => (
-                <ScoreSliderRow
-                  key={entry.key}
-                  className="border-t border-line/40 py-3"
-                  label={entry.label}
-                  value={lateScores[entry.key] ?? 5}
-                  disabled={lateBusy}
-                  onChange={(v) => setLateScores((prev) => ({ ...prev, [entry.key]: v }))}
-                />
-              ))}
-            </div>
-            <ExtraCategoryChips
-              extras={sealedSplit.extras}
-              isOn={(key) => lateScores[key] !== undefined}
-              disabled={lateBusy}
-              onToggle={toggleLateExtra}
-              className="mt-3"
-            />
-            {/* In a takes round the take replaces the one-liner. */}
-            {session.takesMode === 'off' && (
-              <input
-                type="text"
-                maxLength={140}
-                value={lateLine}
-                disabled={lateBusy}
-                onChange={(e) => setLateLine(e.target.value)}
-                placeholder="In one sentence, what was it about? (optional)"
-                className={`${fieldClassSm} mt-2 w-full disabled:opacity-60`}
-              />
-            )}
-            <CtaButton
-              tone="teal"
-              disabled={lateBusy || Object.keys(lateScores).length === 0}
-              onClick={() => void handleLateScore(session.id)}
-              className="mt-2 w-full py-3 text-[13px]"
-            >
-              {lateBusy ? 'Opening…' : 'Lock in and open the reveal'}
-            </CtaButton>
-          </>
-        ) : (
-          <CtaButton
-            onClick={() => {
-              // your categories at the midpoint; drafted extras ride along
-              setLateScores(seedLateScores(sealedSplit, myDraft?.scores))
-              setLateLine(myDraft?.oneLiner ?? '')
-              setLateOpen(true)
-            }}
-            className="mt-4 w-full py-3 text-[13px]"
-          >
-            Add your scores
-          </CtaButton>
-        )}
-        {actionError && (
-          <p role="alert" className="mt-2 text-[13px] leading-snug text-coral">
-            {actionError}
-          </p>
-        )}
-      </section>
-      <div className="mp-rise mt-4">{startNext}</div>
+        {lateCard(sealedSplit, 'Lock it in', 'Opening…')}
+        <Action onClick={onStartNext} className="mt-6">
+          Start the next round instead
+        </Action>
       </>
     )
   }
@@ -681,18 +646,16 @@ export function SessionPanel({
     : []
 
   const result = analyze(categoryKeys, scorecards, weights)
-  const youWeighted = result.perMember.find((m) => m.memberId === userId)?.weighted ?? null
-  const delta =
-    youWeighted !== null && result.mashed !== null ? youWeighted - result.mashed : null
   const weightTotal = rubric.reduce((sum, e) => sum + e.weight, 0)
   const leaderboard = [...result.perMember]
     .filter((m) => m.locked)
     .sort((a, b) => b.weighted - a.weighted)
 
-  // "In one sentence" quotes, leaderboard order. Only members who wrote one.
+  // "In one sentence" quotes, leaderboard order. Only members who wrote one,
+  // and never someone you blocked: their score is the group's, their words are not.
   const oneLiners = leaderboard.flatMap((m) => {
     const line = locked.find((s) => s.memberId === m.memberId)?.oneLiner
-    return line ? [{ memberId: m.memberId, line }] : []
+    return line && !blocked.has(m.memberId) ? [{ memberId: m.memberId, line }] : []
   })
 
   const categories = rubric
@@ -717,516 +680,323 @@ export function SessionPanel({
   const clash = result.mostContested
   const outlier = result.outlier
   const headline = aligned && clash ? revealHeadline(aligned, clash, labelFor) : null
+  const brokeAway = outlier ? members.find((m) => m.userId === outlier.memberId) : undefined
+  const mashedText = formatScore(result.mashed)
+  const openTitle =
+    session.titleTmdbId !== null && onOpenTitle
+      ? () => onOpenTitle(session.titleTmdbId!, session.mediaType, { part: session.titlePart })
+      : undefined
+  /** The entrance, on the one visit where the lights come up. */
+  const land = (ms: number) => (celebrating ? { className: 'mp-land', style: { animationDelay: `${ms}ms` } } : {})
 
   return (
-    <>
-      {/* The celebration only mounts inside the already-authorized Reveal. */}
-      <section className={`mp-rise mp-card relative rounded-[26px] p-6 ${celebrateSession === session.id ? 'mp-reveal-stage' : ''}`}>
-        {celebrateSession === session.id && <RevealBurst />}
+    <div className={celebrating ? 'mp-lights-up bleed bg-bg' : ''}>
+      <div className="bleed-x relative">
+        <div style={{ height: 'calc(244px + env(safe-area-inset-top))' }}>
+          <Still
+            backdropPath={backdrop}
+            posterPath={session.posterPath}
+            lights="up"
+            className={`h-full ${celebrating ? 'mp-lights-still' : ''}`}
+          />
+        </div>
         <button
           type="button"
-          disabled={session.titleTmdbId === null || !onOpenTitle}
-          onClick={() =>
-            session.titleTmdbId !== null &&
-            onOpenTitle?.(session.titleTmdbId, session.mediaType, { part: session.titlePart })
-          }
-          className="group -mx-2 flex w-full items-start gap-4 rounded-2xl px-2 py-1 text-left transition-colors active:bg-surface-2 disabled:cursor-default disabled:active:bg-transparent"
+          onClick={onBack}
+          className="t-row absolute left-0 flex h-12 items-center gap-2.5 bg-bg pl-5 pr-4 active:bg-surface"
+          style={{ top: 'calc(env(safe-area-inset-top) + 14px)' }}
         >
-          <div
-            aria-hidden
-            className="relative grid h-[84px] w-14 shrink-0 place-items-center overflow-hidden rounded-xl font-display text-2xl font-semibold text-bg transition-transform group-active:scale-95"
-            style={{ backgroundImage: 'linear-gradient(160deg, #E7B24E, #E07A5F)' }}
-          >
-            {session.posterPath ? (
-              <img
-                src={posterUrl(session.posterPath)}
-                alt=""
-                className="absolute inset-0 h-full w-full object-cover"
-              />
-            ) : (
-              session.titleName.charAt(0)
-            )}
-            <span className="mp-poster-grain" />
-          </div>
-          <div className="min-w-0 flex-1">
-            <div className="flex items-center justify-between gap-2">
-              <p className="font-mono text-[10px] uppercase tracking-[0.2em] text-muted">
-                {session.mediaType === 'movie' ? 'Film' : 'TV'}
-                {session.titleYear ? ` ${session.titleYear}` : ''}
-              </p>
-              <span className="flex shrink-0 items-center gap-1.5 rounded-full border border-teal/30 bg-teal/10 px-2.5 py-1 font-mono text-[10px] font-semibold uppercase tracking-wide text-teal">
-                <span className="h-1.5 w-1.5 rounded-full bg-teal" />
-                Revealed
-              </span>
-            </div>
-            <h2 className="mt-1.5 font-display text-[27px] font-semibold leading-[1.05] transition-colors group-hover:text-teal">
-              {session.titleName}
-            </h2>
-            {session.genre && (
-              <p className="mt-1 font-mono text-[10px] uppercase tracking-[0.14em] text-muted">
-                Scored as {genreDef(session.genre).label}
-              </p>
-            )}
-          </div>
+          <Arrow className="rotate-180" /> Back
         </button>
+      </div>
 
-        <div className="mt-6 flex items-center gap-4">
-          <ScoreRing key={session.id} value={result.mashed} size={150} stroke={11} />
-          <ul className="flex min-w-0 flex-1 flex-col gap-1">
-            {leaderboard.map((m) => {
-              const isYou = m.memberId === userId
-              return (
-                <li
-                  key={m.memberId}
-                  className={`flex items-center justify-between rounded-lg px-2 py-1.5 ${
-                    isYou ? 'bg-gold/10' : ''
-                  }`}
-                >
-                  <span className="flex min-w-0 items-center gap-2">
-                    <span
-                      className="h-2 w-2 shrink-0 rounded-full"
-                      style={{ backgroundColor: colorForMember(members, m.memberId) }}
-                    />
-                    <span
-                      className={`truncate text-[13px] ${isYou ? 'font-semibold text-gold' : ''}`}
-                    >
-                      {memberName(m.memberId)}
-                    </span>
-                  </span>
-                  <span
-                    className={`tabular font-mono text-[13px] ${
-                      isYou ? 'font-semibold text-gold' : 'text-muted'
-                    }`}
-                  >
+      <div {...land(300)}>
+        <div className="flex items-end gap-3.5 pt-6">
+          <BigNumber>{mashedText}</BigNumber>
+          <div className="min-w-0 pb-0.5">
+            <p className="t-h3">Mashed</p>
+            <button
+              type="button"
+              onClick={openTitle}
+              disabled={!openTitle}
+              className="t-body -mb-2 line-clamp-4 min-h-11 break-words text-left font-semibold leading-tight"
+            >
+              {session.titleName}
+            </button>
+          </div>
+        </div>
+      </div>
+      {headline && (
+        <div {...land(450)}>
+          <h1 className="t-h1 pt-6" style={{ fontSize: 49 }}>
+            <Headline>{headline}</Headline>
+          </h1>
+        </div>
+      )}
+      <div {...land(580)}>
+        <ul className="flex flex-wrap gap-x-3.5 gap-y-4 pb-7 pt-6">
+          {leaderboard.map((m) => {
+            const who = members.find((x) => x.userId === m.memberId)
+            return (
+              <li key={m.memberId} className="flex items-center gap-[7px]">
+                <Avatar
+                  avatarKey={who?.avatarKey}
+                  displayName={who?.displayName ?? 'Member'}
+                  color={colorForMember(members, m.memberId)}
+                  size={36}
+                />
+                <span>
+                  <span className="t-small block font-semibold leading-none">{memberName(m.memberId)}</span>
+                  <span className="t-num mt-1 block" style={{ fontSize: 22 }}>
                     {formatScore(m.weighted)}
                   </span>
-                </li>
-              )
-            })}
-          </ul>
-        </div>
-
-        {/* Your distance from the group leads; the count only shows while
-            cards are still out (3/3 says nothing the list above doesn't). */}
-        <div className="mt-5 flex items-center justify-between gap-3 border-t border-line/60 pt-4 font-mono text-[10px] uppercase tracking-[0.14em]">
-          {delta !== null ? (
-            <span className="text-gold">
-              You {`${delta >= 0 ? '+' : '−'}${formatScore(Math.abs(delta))}`} vs group
-            </span>
-          ) : (
-            <span aria-hidden />
-          )}
-          <span className="text-right text-muted">
-            {result.lockedCount < result.totalCount && (
-              <>
-                <span className="text-text">
-                  {result.lockedCount}/{result.totalCount}
-                </span>{' '}
-                locked,{' '}
-              </>
-            )}
-            spread <span className="text-text">{formatScore(result.spread)}</span>
-          </span>
-        </div>
-      </section>
+                </span>
+              </li>
+            )
+          })}
+        </ul>
+      </div>
 
       {/* ---- the reveal stays open: score it late ---- */}
       {!myCard && (
-        <section className="mp-rise mp-card mt-4 rounded-[26px] p-5">
-          <p className="text-[14px] font-semibold leading-snug">
-            You haven't scored this one
-          </p>
-          <p className="mt-1 text-[13px] leading-snug text-muted">
-            The Mashed is the score so far. Add yours anytime and it recomputes with you
-            in it.
-          </p>
+        <section className="pb-10">
+          <h2 className="t-h2">You have not scored this one.</h2>
+          <p className="t-body mb-4 mt-2">The Mashed is the score so far. Add yours any time and it counts you too.</p>
           {lateOpen ? (
-            <>
-              <div className="mt-2">
-                {[
-                  ...lateSplit.core,
-                  ...lateSplit.extras.filter((e) => lateScores[e.key] !== undefined),
-                ].map((entry) => (
-                  <ScoreSliderRow
-                    key={entry.key}
-                    className="border-t border-line/40 py-3"
-                    label={entry.label}
-                    value={lateScores[entry.key] ?? 5}
-                    disabled={lateBusy}
-                    onChange={(v) => setLateScores((prev) => ({ ...prev, [entry.key]: v }))}
-                  />
-                ))}
-              </div>
-              <ExtraCategoryChips
-                extras={lateSplit.extras}
-                isOn={(key) => lateScores[key] !== undefined}
-                disabled={lateBusy}
-                onToggle={toggleLateExtra}
-                className="mt-3"
-              />
-              {session.takesMode === 'off' && (
-                <input
-                  type="text"
-                  maxLength={140}
-                  value={lateLine}
-                  disabled={lateBusy}
-                  onChange={(e) => setLateLine(e.target.value)}
-                  placeholder="In one sentence, what was it about? (optional)"
-                  className={`${fieldClassSm} mt-2 w-full disabled:opacity-60`}
-                />
-              )}
-              <CtaButton
-                tone="teal"
-                disabled={lateBusy || Object.keys(lateScores).length === 0}
-                onClick={() => void handleLateScore(session.id)}
-                className="mt-2 w-full py-2.5 text-[13px]"
-              >
-                {lateBusy ? 'Adding…' : 'Fold my scores into the Mashed'}
-              </CtaButton>
-            </>
+            lateCard(lateSplit, 'Add my scores', 'Adding…')
           ) : (
             <CtaButton
+              bleed
+              arrow
               onClick={() => {
                 setLateScores(seedLateScores(lateSplit, myDraft?.scores))
                 setLateLine(myDraft?.oneLiner ?? '')
                 setLateOpen(true)
               }}
-              className="mt-3 w-full py-2.5 text-[13px]"
             >
-              Add your scores
+              Add my scores
             </CtaButton>
-          )}
-          {actionError && (
-            <p role="alert" className="mt-2 text-[13px] leading-snug text-coral">
-              {actionError}
-            </p>
           )}
         </section>
       )}
 
-      {/* ---- The Reveal: disagreement as a headline (the moat) ---- */}
-      {aligned && clash && headline && (
-        <section className="mp-rise mt-8 px-1" style={{ animationDelay: '80ms' }}>
-          <div
-            aria-hidden
-            className="mb-5 h-px w-full"
-            style={{
-              background:
-                'linear-gradient(90deg, color-mix(in oklab, var(--color-teal) 45%, transparent), var(--color-line) 40%, transparent)',
-            }}
-          />
-          <p className="text-[11px] font-semibold uppercase tracking-[0.22em] text-teal">
-            The Reveal
-          </p>
-          <h3 className="mt-2.5 font-display text-[27px] font-medium leading-[1.22]">
-            {/* Bricolage carries no italic (faux-oblique only); the stress
-                comes from color + a true weight step instead. */}
-            {headline.kind === 'sweptAgree' ? (
-              <>
-                Same wavelength, <span className="font-semibold text-teal">every category</span>.
-              </>
-            ) : headline.kind === 'sweptSplit' ? (
-              <>
-                Split by {headline.range},{' '}
-                <span className="font-semibold text-coral">every category</span>.
-              </>
-            ) : (
-              <>
-                {headline.unitedLead}{' '}
-                <span className="font-semibold text-teal">{headline.united}</span>.{' '}
-                {headline.contestedLead}{' '}
-                <span className="font-semibold text-coral">{headline.contested}</span>.
-              </>
-            )}
-          </h3>
-          {/* The headline's numbers, in words. A sweep already says its
-              range in the headline, so only a real split gets the line. */}
-          {aligned.category !== clash.category && (
-            <p className="mt-2 text-[13px] leading-snug text-muted">
-              {aligned.range === 0 ? 'Identical' : pointsApart(aligned.range)} on{' '}
-              {labelFor(aligned.category)}, {pointsApart(clash.range)} on {labelFor(clash.category)}.
+      <div {...land(700)}>
+      {/* ---- someone left the group on this one: the dark block ---- */}
+      {outlier && (
+        <section className="bleed bg-dim pb-6 pt-7 text-light">
+          <h2 className="t-h2" style={{ fontSize: 35 }}>
+            {memberName(outlier.memberId)} broke away on {labelFor(outlier.category)}:
+          </h2>
+          <div className="mt-6 flex items-end justify-between gap-3">
+            <p className="relative flex items-start">
+              <span
+                className="-ml-1.5 block font-medium leading-[.72] [font-stretch:75%]"
+                style={{ fontSize: outlier.score === 10 ? 'min(208px, 53.4vw)' : 'min(280px, 71.8vw)', letterSpacing: '-.03em' }}
+              >
+                {outlier.score}
+              </span>
+              <span className="-ml-3 -mt-2">
+                <Avatar
+                  avatarKey={brokeAway?.avatarKey}
+                  displayName={brokeAway?.displayName ?? 'Member'}
+                  color={colorForMember(members, outlier.memberId)}
+                  size={64}
+                />
+              </span>
             </p>
-          )}
-          {/* Only when someone really broke away (lib/scoring decides); it
-              reads on from the ranges, so it sits right under them. */}
-          {outlier && (
-            <div className="mt-3 flex items-center gap-2.5">
-              <Avatar
-                avatarKey={members.find((m) => m.userId === outlier.memberId)?.avatarKey}
-                displayName={memberName(outlier.memberId)}
-                color={colorForMember(members, outlier.memberId)}
-                size={28}
-              />
-              <p className="text-[13px] leading-snug text-muted">
-                <span className="font-semibold text-text">{memberName(outlier.memberId)}</span>{' '}
-                broke away, scoring {labelFor(outlier.category)}{' '}
-                <span className="tabular font-mono text-gold">{outlier.score}</span> against the
-                group's <span className="tabular font-mono">{formatScore(outlier.mean)}</span>
-              </p>
-            </div>
-          )}
-          {/* the debrief: the reveal is the trigger, the thread is the room */}
-          {onDiscuss && session.titleTmdbId !== null && (
-            <button
-              type="button"
-              onClick={() =>
-                onDiscuss(
-                  session.titleTmdbId!,
-                  session.mediaType,
-                  discussSeedFor(clash.category, labelFor(clash.category)),
-                  session.titlePart,
-                )
-              }
-              className="mt-4 flex items-center gap-2 rounded-full border border-teal/40 bg-teal/10 px-4 py-2 text-[13px] font-semibold text-teal transition-colors hover:bg-teal/20"
-            >
-              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden>
-                <path d="M21 11.5a8.4 8.4 0 0 1-8.5 8.3 8.9 8.9 0 0 1-3.2-.6L3 21l1.9-5.6a8 8 0 0 1-1.4-4A8.4 8.4 0 0 1 12 3.2a8.4 8.4 0 0 1 9 8.3Z" />
-              </svg>
-              Talk it out
-            </button>
-          )}
+            <p className="text-right">
+              <span className="t-body block font-semibold">against the group's</span>
+              <span className="t-mash mt-4 block" style={{ fontSize: 'min(104px, 26.7vw)' }}>
+                {formatScore(outlier.mean)}
+              </span>
+            </p>
+          </div>
         </section>
       )}
+      {/* the debrief: the reveal is the trigger, the thread is the room */}
+      {clash && onDiscuss && session.titleTmdbId !== null && (
+        <CtaButton
+          bleed
+          arrow
+          onClick={() =>
+            onDiscuss(
+              session.titleTmdbId!,
+              session.mediaType,
+              discussSeedFor(clash.category, labelFor(clash.category)),
+              session.titlePart,
+            )
+          }
+        >
+          Talk it out
+        </CtaButton>
+      )}
+      </div>
+
+      {/* ---- The Shape: the film as one line each, laid over each other ---- */}
+      {myCard && (
+        <RoundLines
+          sessionId={session.id}
+          mediaType={session.mediaType}
+          createdAt={session.createdAt}
+          members={members}
+          userId={userId}
+          revealed
+          refreshKey={gamesKey}
+        />
+      )}
+      <Action
+        onClick={() => setShareOpen(true)}
+        className="mt-3"
+        icon={
+          <svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.8" aria-hidden>
+            <path d="M12 15V3M7 7.5 12 2.5l5 5M4 12v9h16v-9" />
+          </svg>
+        }
+      >
+        Share this night
+      </Action>
 
       {/* ---- The games: the fight over the split, then the best take. Both
            open per member exactly when the scores do (server-side). ---- */}
       <RoundGames
         sessionId={session.id}
+        posterPath={session.posterPath}
         members={members}
         userId={userId}
         refreshKey={gamesKey}
         onSettled={onGamesSettled}
       />
 
+      {/* ---- The Empty Chair: guesses about whoever missed the night ---- */}
+      {myCard && (
+        <EmptyChair
+          sessionId={session.id}
+          rubric={rubric}
+          weights={weights}
+          cards={new Map(locked.map((c) => [c.memberId, c.scores]))}
+          members={members}
+          userId={userId}
+          refreshKey={gamesKey}
+        />
+      )}
+
+      {/* ---- every member's score, per category ---- */}
+      <section className="pt-11">
+        <SectionTitle note={clash && clash.range > 0 ? 'The longer the bar, the further apart you were.' : undefined} className="!mb-5">
+          Who gave what
+        </SectionTitle>
+        <WhoGaveWhat
+          categories={categories}
+          splitKey={clash && clash.range > 1 ? clash.category : null}
+          members={members}
+          userId={userId}
+          cards={locked.length}
+        />
+      </section>
+
       {/* ---- In one sentence: everyone's blind takeaway, dropped together.
            Two 8s can hide opposite readings; this is where that shows. ---- */}
       {oneLiners.length > 0 && (
-        <section className="mp-rise mt-7" style={{ animationDelay: '120ms' }}>
-          <div className="mb-3 px-1">
-            <p className="text-[11px] font-semibold uppercase tracking-[0.2em] text-muted">
-              In one sentence
-            </p>
-          </div>
-          <div className="mp-card rounded-[26px] px-5 py-2">
-            {oneLiners.map((q, i) => (
-              <div
-                key={q.memberId}
-                className={`flex items-start gap-3 py-3.5 ${i > 0 ? 'border-t border-line/50' : ''}`}
-              >
+        <section className="pt-11">
+          <SectionTitle className="!mb-5">In one sentence</SectionTitle>
+          {oneLiners.map((q) => {
+            const who = members.find((m) => m.userId === q.memberId)
+            return (
+              <figure key={q.memberId} className="mb-6 flex items-start gap-3">
                 <Avatar
-                  avatarKey={members.find((m) => m.userId === q.memberId)?.avatarKey}
-                  displayName={memberName(q.memberId)}
+                  avatarKey={who?.avatarKey}
+                  displayName={who?.displayName ?? 'Member'}
                   color={colorForMember(members, q.memberId)}
-                  size={28}
+                  size={44}
                 />
                 <div className="min-w-0 flex-1">
-                  <p className="font-mono text-[10px] uppercase tracking-[0.14em] text-muted">
-                    {memberName(q.memberId)}
-                  </p>
-                  <p className="mt-0.5 text-[14px] leading-snug">&ldquo;{q.line}&rdquo;</p>
+                  <blockquote className="t-h3 text-pretty font-semibold" style={{ fontSize: 24, lineHeight: 1.14 }}>
+                    {q.line}
+                  </blockquote>
+                  <figcaption className="t-small mt-1">{memberName(q.memberId)}</figcaption>
                 </div>
-              </div>
-            ))}
-          </div>
-        </section>
-      )}
-
-      {/* ---- how the math works (staged walkthrough) ---- */}
-      <MashMath
-        rubric={rubric}
-        scorecards={locked}
-        userId={userId}
-        memberName={memberName}
-        mashed={result.mashed}
-      />
-
-      {/* ---- Category dot plot: every member's score, per category ---- */}
-      <section className="mp-rise mt-7" style={{ animationDelay: '160ms' }}>
-        <div className="mb-3 flex items-baseline justify-between px-1">
-          <p className="text-[11px] font-semibold uppercase tracking-[0.2em] text-muted">
-            Category breakdown
-          </p>
-          <p className="font-mono text-[10px] text-muted">1 – 10</p>
-        </div>
-        <div className="mp-card rounded-[26px] px-4 pb-1 pt-1">
-          <ul>
-            {categories.map((c, i) => (
-              <li
-                key={c.id}
-                className={`flex items-center gap-3 py-3.5 ${i > 0 ? 'border-t border-line/50' : ''}`}
-              >
-                <div className="w-[96px] shrink-0">
-                  <p className="text-[13px] font-medium leading-tight">{c.label}</p>
-                  <p className="mt-0.5 font-mono text-[10px] text-muted">
-                    weight {c.weightPct}%
-                    {c.dots.length < locked.length ? ` (${c.dots.length}/${locked.length})` : ''}
-                  </p>
-                </div>
-                <div className="relative h-5 flex-1">
-                  <span className="absolute inset-x-0 top-1/2 h-px -translate-y-1/2 bg-line/50" />
-                  <span
-                    className="absolute top-1/2 h-2 -translate-y-1/2 rounded-full bg-line/80"
-                    style={{ left: `${pct(c.min)}%`, width: `${pct(c.max) - pct(c.min)}%` }}
-                  />
-                  {c.dots.map((d) => (
-                    <span
-                      key={d.memberId}
-                      title={memberName(d.memberId)}
-                      className={`absolute top-1/2 -translate-x-1/2 -translate-y-1/2 rounded-full ${
-                        d.memberId === userId
-                          ? 'h-[9px] w-[9px] ring-1 ring-text/70'
-                          : 'h-[7px] w-[7px]'
-                      }`}
-                      style={{
-                        left: `${pct(d.score)}%`,
-                        backgroundColor: colorForMember(members, d.memberId),
-                      }}
-                    />
-                  ))}
-                  <span
-                    className="absolute top-1/2 h-3.5 w-[3px] -translate-x-1/2 -translate-y-1/2 rounded-full bg-teal"
-                    style={{ left: `${pct(c.mean)}%` }}
-                  />
-                </div>
-                <span
-                  className="tabular w-8 shrink-0 text-right font-mono text-[13px] font-semibold"
-                  style={{ color: scoreColor(c.mean) }}
-                >
-                  {c.mean.toFixed(1)}
-                </span>
-              </li>
-            ))}
-          </ul>
-          {/* who's which color: every locked member, leaderboard order */}
-          <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5 border-t border-line/50 px-1 pb-3 pt-3 font-mono text-[10px] text-muted">
-            {leaderboard.map((m) => (
-              <span key={m.memberId} className="flex min-w-0 items-center gap-1.5">
-                <span
-                  className={`h-[7px] w-[7px] shrink-0 rounded-full ${
-                    m.memberId === userId ? 'ring-1 ring-text/70' : ''
-                  }`}
-                  style={{ backgroundColor: colorForMember(members, m.memberId) }}
-                />
-                <span className="truncate">{memberName(m.memberId)}</span>
-              </span>
-            ))}
-            <span className="flex items-center gap-1.5">
-              <span className="h-3 w-[3px] rounded-full bg-teal" /> group mean
-            </span>
-          </div>
-        </div>
-      </section>
-
-      {/* ---- the rubric grew: fill in just the gap. A chore, so it waits
-           under the result instead of between the score and the headline. ---- */}
-      {myCard && missingKeys.length > 0 && (
-        <section className="mp-rise mp-card mt-7 rounded-[26px] p-5">
-          <p className="font-mono text-[10px] uppercase tracking-[0.2em] text-teal">
-            The rubric grew
-          </p>
-          <p className="mt-1.5 text-[13px] leading-snug text-muted">
-            New categor{missingKeys.length === 1 ? 'y' : 'ies'} since this reveal. Add your
-            take and the Mashed updates; scores already locked never change.
-          </p>
-          {missingKeys.map((key) => {
-            return (
-              <div key={key} className="mt-3 border-t border-line/40 pt-3">
-                <ScoreSliderRow
-                  label={labelForAny(key)}
-                  value={backfillValues[key] ?? 5}
-                  disabled={backfillBusy !== null}
-                  onChange={(v) => setBackfillValues((prev) => ({ ...prev, [key]: v }))}
-                />
-                {/* The score is permanent, so one tap must not commit the
-                    slider's resting 5: it waits for a score they chose. */}
-                <button
-                  type="button"
-                  disabled={backfillBusy !== null || backfillValues[key] === undefined}
-                  onClick={() => void handleBackfill(session.id, key)}
-                  className="mt-1.5 w-full rounded-full border border-teal/40 bg-teal/10 py-2 text-[12px] font-semibold text-teal transition-colors hover:bg-teal/20 disabled:opacity-50"
-                >
-                  {backfillBusy === key
-                    ? 'Saving…'
-                    : backfillValues[key] === undefined
-                      ? 'Slide to score'
-                      : `Add my ${labelForAny(key)} score`}
-                </button>
-              </div>
+              </figure>
             )
           })}
-          {actionError && (
-            <p role="alert" className="mt-2 text-[13px] leading-snug text-coral">
-              {actionError}
-            </p>
-          )}
         </section>
       )}
 
-      {/* ---- Next round ---- */}
-      <section className="mp-rise mt-6 text-center" style={{ animationDelay: '220ms' }}>
-        {/* Re-rating replaces this reveal with a fresh blind card for
-            EVERYONE, so it asks first — the same operation already names its
-            cost before the CTA in GroupInviteSheet. */}
-        {confirmRerate ? (
-          <div className="mx-auto max-w-[360px] rounded-2xl border border-gold/40 bg-gold/5 p-4 text-left">
-            <p className="text-[13px] font-semibold leading-snug text-gold">
-              Score {session.titleName} again?
-            </p>
-            <p className="mt-1.5 text-[12px] leading-snug text-muted">
-              Everyone gets a fresh blind card and this reveal moves into the
-              log as an earlier round.
-            </p>
-            <div className="mt-3 flex items-center gap-2">
-              <button
-                type="button"
-                onClick={() => setConfirmRerate(false)}
-                className="flex-1 rounded-full border border-line py-2 text-[12px] font-semibold text-muted transition-colors hover:text-text"
-              >
-                Not now
-              </button>
-              <button
-                type="button"
-                onClick={() => void handleRerate(session)}
-                disabled={rerateBusy}
-                className="flex-1 rounded-full border border-gold/50 bg-gold/10 py-2 text-[12px] font-semibold text-gold disabled:opacity-50"
-              >
-                {rerateBusy ? 'Starting…' : 'Start it'}
-              </button>
+      {/* ---- the rubric grew: fill in just the gap. A chore, so it waits
+           under the result. ---- */}
+      {myCard && missingKeys.length > 0 && (
+        <section className="pt-8">
+          <SectionTitle
+            note={`New ${missingKeys.length === 1 ? 'category' : 'categories'} since this night. Add your score and the Mashed moves; what is locked never changes.`}
+          >
+            The rubric grew
+          </SectionTitle>
+          {missingKeys.map((key) => (
+            <div key={key} className="bleed-x mb-3">
+              <ScoreRow
+                label={labelForAny(key)}
+                value={backfillValues[key]}
+                disabled={backfillBusy !== null}
+                active={backfillValues[key] !== undefined}
+                onChange={(v) => setBackfillValues((prev) => withScore(prev, key, v))}
+              />
+              {/* The score is permanent, so it takes a second tap, and never a
+                  number nobody chose. */}
+              {backfillValues[key] !== undefined && (
+                <CtaButton disabled={backfillBusy !== null} onClick={() => void handleBackfill(session.id, key)}>
+                  {backfillBusy === key ? 'Saving…' : `Add my ${backfillValues[key]} for ${labelForAny(key)}`}
+                </CtaButton>
+              )}
             </div>
+          ))}
+          {actionError && <Problem className="bleed-x mt-2">{actionError}</Problem>}
+        </section>
+      )}
+
+      <div className="pt-6">
+        {/* how the number was made (the group's own, step by step) */}
+        <MashMath
+          rubric={rubric}
+          scorecards={locked}
+          userId={userId}
+          memberName={memberName}
+          mashed={result.mashed}
+        />
+
+        {/* Re-rating starts a fresh blind card for EVERYONE, so it asks first:
+            the same operation names its cost in GroupInviteSheet too. */}
+        {confirmRerate ? (
+          <div className="py-3">
+            <Ask
+              question={`Score ${session.titleName} again?`}
+              note="Everyone gets a fresh blind card. This night stays in the log as it is."
+              tone="main"
+              yes="Start it"
+              no="Not now"
+              busy={rerateBusy}
+              busyLabel="Starting…"
+              onYes={() => void handleRerate(session)}
+              onNo={() => setConfirmRerate(false)}
+            />
           </div>
         ) : (
-          <>
-            {/* The way forward leads; sharing and re-rating are the quiet
-                pair under it, one height. */}
-            {startNext}
-            <div className="mt-2.5 flex items-center gap-2">
-              <button
-                type="button"
-                onClick={() => setShareOpen(true)}
-                className="flex min-h-11 flex-1 items-center justify-center gap-1.5 rounded-full border border-line text-[12px] font-semibold text-muted transition-colors hover:text-text active:bg-surface-2"
-              >
-                <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" aria-hidden>
-                  <path d="M12 16V4m0 0L8 8m4-4 4 4" />
-                  <path d="M4 15v3a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-3" />
-                </svg>
-                Share
-              </button>
-              <button
-                type="button"
-                onClick={() => setConfirmRerate(true)}
-                disabled={rerateBusy}
-                className="min-h-11 flex-1 rounded-full border border-line text-[12px] font-semibold text-muted transition-colors hover:text-text active:bg-surface-2 disabled:opacity-50"
-              >
-                Rate it again
-              </button>
-            </div>
-          </>
+          <Action onClick={() => setConfirmRerate(true)} disabled={rerateBusy}>
+            Rate it again
+          </Action>
         )}
-        {rerateError && (
-          <p role="alert" className="mt-2 text-[12px] leading-snug text-coral">
-            {rerateError}
-          </p>
-        )}
+        {rerateError && <Problem className="bleed-x mt-2">{rerateError}</Problem>}
+      </div>
+
+      {/* ---- the way forward, and someone with opinions about it ---- */}
+      <section className="pt-8">
+        <div className="relative z-10 flex items-end">
+          <Mascot className="-mb-3 -ml-1.5 w-[min(200px,51vw)] shrink-0" />
+          <h2 className="t-h2 mb-16 ml-1" style={{ fontSize: 'min(33px, 8.4vw)' }}>
+            What are we watching next?
+          </h2>
+        </div>
+        <CtaButton bleed arrow onClick={onStartNext} className="mp-last">
+          Start the next round
+        </CtaButton>
       </section>
 
       {/* The card is built field by field from aggregates. Nothing personal is
@@ -1239,14 +1009,15 @@ export function SessionPanel({
             titleYear: session.titleYear,
             mediaType: session.mediaType,
             posterPath: session.posterPath,
+            backdropPath: backdrop,
             mashed: result.mashed,
             spread: result.spread,
             raters: result.lockedCount,
-            headline: headline ? headlineText(headline) : null,
+            headline,
           }}
           onClose={() => setShareOpen(false)}
         />
       )}
-    </>
+    </div>
   )
 }

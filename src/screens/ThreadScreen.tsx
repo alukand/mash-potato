@@ -1,7 +1,9 @@
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { Fragment, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import {
   acceptDiscussionTerms,
+  acceptDmRequest,
   blockUserRpc,
+  declineDmRequest,
   deleteMessage,
   fetchGroupmates,
   fetchInbox,
@@ -13,7 +15,6 @@ import {
   leaveChat,
   markConversationRead,
   onThreadChange,
-  posterUrl,
   reportMessage,
   sendMessage,
   setConversationPrefs,
@@ -21,54 +22,45 @@ import {
   typingChannel,
 } from '../lib/api'
 import type { InboxEntry, MessageEntry, MessageReactionKind } from '../lib/api'
+import { atEnd, gapToEnd, pageEnd } from '../lib/pageEnd'
 import { colorForUser } from '../lib/palette'
+import { dayLabel } from '../lib/timeAgo'
+import type { OpenTitle } from '../lib/urlState'
 import { Avatar } from '../components/avatars'
-import { Sheet } from '../components/Sheet'
-import { fieldClassSm } from '../components/ui'
+import { ChatMessage } from '../components/ChatMessage'
+import { ChatOptions } from '../components/ChatOptions'
+import { Composer } from '../components/Composer'
+import { MessageSheet } from '../components/MessageSheet'
+import { LoadingCards } from '../components/Moments'
+import { REQUEST_NOTE, RequestAnswer } from '../components/RequestAnswer'
+import { Sticker } from '../components/Sticker'
+import { Action, BackButton, CtaButton, GroupMark, Problem, SettingsButton } from '../components/ui'
+import { saidWhy } from '../lib/saidWhy'
 
 interface ThreadScreenProps {
   conversationId: string
   userId: string
-  onOpenTitle: (tmdbId: number, mediaType: 'movie' | 'tv') => void
+  /**
+   * Bumped by the app when it comes back to the foreground or a push is tapped.
+   * Realtime does not replay what it missed, so the messages load again.
+   */
+  refreshTick?: number
+  onOpenTitle: OpenTitle
+  onOpenPlaylist: (playlistId: string) => void
+  onOpenUser: (userId: string) => void
+  onOpenGroup: (groupId: string) => void
   onBack: () => void
 }
 
-const REACTIONS: { kind: MessageReactionKind; glyph: string; label: string }[] = [
-  { kind: 'like', glyph: '👍', label: 'Like' },
-  { kind: 'funny', glyph: '😂', label: 'Funny' },
-  { kind: 'fire', glyph: '🔥', label: 'Fire' },
-  { kind: 'love', glyph: '❤️', label: 'Love' },
-  { kind: 'sad', glyph: '😢', label: 'Sad' },
-]
-
 const dayKey = (iso: string) => new Date(iso).toDateString()
 
-function dayLabel(iso: string): string {
-  const d = new Date(iso)
-  const today = new Date().toDateString()
-  const yesterday = new Date(Date.now() - 86400000).toDateString()
-  if (d.toDateString() === today) return 'Today'
-  if (d.toDateString() === yesterday) return 'Yesterday'
-  return d.toLocaleDateString(undefined, { day: 'numeric', month: 'long' })
-}
-
-const timeLabel = (iso: string) =>
-  new Date(iso).toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' })
+/** A pause this long starts a new run, so the time it was sent is printed. */
+const PAUSE_MS = 30 * 60_000
 
 /** One fetchThread page. A full one means there may be more behind it. */
 const PAGE = 40
 /** How close to the end of the page still counts as following along. */
 const NEAR_END = 120
-
-const pageEnd = () => document.documentElement.scrollHeight
-const gapToEnd = () => pageEnd() - window.scrollY - window.innerHeight
-/** Resting on the end, give or take a rounding pixel. */
-const atEnd = () => gapToEnd() < 2
-
-// One source for the block wording, so the menu's confirm and the message
-// sheet's can never drift apart.
-const BLOCK_COPY =
-  'They will not be able to message you, and you will not see each other here. In any group chat you share, their messages are hidden from you rather than stopped. You can undo this in Profile.'
 
 /**
  * Fold one fetched page (newest first) into what is loaded. The page starts
@@ -94,30 +86,34 @@ function foldPage(
   return { list: [...head, ...page, ...loaded.slice(end + 1)], hasEarlier: null }
 }
 
-// One conversation. Messages arrive newest-first from the API and are flipped
-// for display, so the newest sits at the bottom like every other chat.
+/**
+ * One conversation. Messages arrive newest-first from the API and are flipped
+ * for display, so the newest sits at the bottom like every other chat.
+ */
 export function ThreadScreen({
   conversationId,
   userId,
+  refreshTick,
   onOpenTitle,
+  onOpenPlaylist,
+  onOpenUser,
+  onOpenGroup,
   onBack,
 }: ThreadScreenProps) {
   const [messages, setMessages] = useState<MessageEntry[] | undefined>(undefined)
   const [meta, setMeta] = useState<InboxEntry | null>(null)
-  const [names, setNames] = useState<Map<string, string>>(new Map())
+  const [people, setPeople] = useState<Map<string, { displayName: string; avatarKey: string | null }>>(new Map())
   const [receipts, setReceipts] = useState<{ userId: string; lastReadAt: string }[]>([])
-  const [body, setBody] = useState('')
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
-  const [blindRound, setBlindRound] = useState(false)
+  /** The film this group is scoring blind right now. */
+  const [blindFilm, setBlindFilm] = useState<string | null>(null)
   /** Message the action sheet is open for. */
   const [actionFor, setActionFor] = useState<MessageEntry | null>(null)
-  const [confirmKind, setConfirmKind] = useState<'delete' | 'report' | 'block' | null>(null)
   const [replyTo, setReplyTo] = useState<MessageEntry | null>(null)
   const [menuOpen, setMenuOpen] = useState(false)
   /** undefined = not checked yet; false = show the house rules first. */
   const [termsOk, setTermsOk] = useState<boolean | undefined>(undefined)
-  const [confirmBlock, setConfirmBlock] = useState(false)
   /** Who is typing right now; entries expire on their own. */
   const [typers, setTypers] = useState<Set<string>>(new Set())
   /** A full last page: there may be older messages to show. */
@@ -126,9 +122,7 @@ export function ThreadScreen({
   /** A confirmation shown above the composer; it clears itself. */
   const [notice, setNotice] = useState<string | null>(null)
   const bottomRef = useRef<HTMLDivElement | null>(null)
-  const fieldRef = useRef<HTMLTextAreaElement | null>(null)
-  const typingRef = useRef<{ ping: () => void; stop: () => void } | null>(null)
-  const lastPingRef = useRef(0)
+  const typingRef = useRef<ReturnType<typeof typingChannel> | null>(null)
   const loadSeq = useRef(0)
   /** Which inbox list this chat was last found in. */
   const archivedRef = useRef(false)
@@ -194,25 +188,25 @@ export function ThreadScreen({
       commit(folded.list, folded.hasEarlier)
       setReceipts(reads)
       setMeta(entry)
-      const roster = new Map(mates.map((m) => [m.userId, m.displayName]))
+      const roster = new Map<string, { displayName: string; avatarKey: string | null }>(mates.map((m) => [m.userId, m]))
       // Same as the inbox: a stranger who messaged you is not a groupmate, so
       // the header would read "Someone" without this.
       if (entry?.kind === 'dm' && entry.otherUserId && !roster.has(entry.otherUserId)) {
         const extra = await fetchPeopleProfiles([entry.otherUserId])
         if (seq !== loadSeq.current) return
         const p = extra.get(entry.otherUserId)
-        if (p) roster.set(entry.otherUserId, p.displayName)
+        if (p) roster.set(entry.otherUserId, p)
       }
-      setNames(roster)
+      setPeople(roster)
       setError(null)
       if (entry?.groupId) {
         const latest = await fetchLatestSession(entry.groupId).catch(() => null)
         if (seq !== loadSeq.current) return
-        setBlindRound(latest?.state === 'blind')
+        setBlindFilm(latest?.state === 'blind' ? latest.titleName : null)
       }
     } catch (err) {
       if (seq !== loadSeq.current) return
-      setError(err instanceof Error ? err.message : 'Could not open this conversation')
+      setError(saidWhy(err, 'This chat could not load.'))
     }
   }, [conversationId, userId, commit])
 
@@ -221,24 +215,42 @@ export function ThreadScreen({
     return onThreadChange(conversationId, () => void load())
   }, [load, conversationId])
 
-  // Typing pings. Each arrival clears itself after ~4s, so a sender who goes
-  // quiet (or drops off) never leaves a stuck "typing…".
+  // Not on mount: the effect above already loads.
+  const seenTick = useRef(refreshTick)
+  useEffect(() => {
+    if (seenTick.current === refreshTick) return
+    seenTick.current = refreshTick
+    void load()
+  }, [refreshTick, load])
+
+  // Typing pings, and word that someone has read. Each ping clears itself
+  // after ~4s, so a sender who goes quiet (or drops off) never leaves a stuck
+  // "typing…".
   useEffect(() => {
     const timers = new Map<string, ReturnType<typeof setTimeout>>()
-    const chan = typingChannel(conversationId, userId, (from) => {
-      setTypers((prev) => new Set(prev).add(from))
-      clearTimeout(timers.get(from))
-      timers.set(
-        from,
-        setTimeout(() => {
-          setTypers((prev) => {
-            const next = new Set(prev)
-            next.delete(from)
-            return next
-          })
-        }, 4000),
-      )
-    })
+    const chan = typingChannel(
+      conversationId,
+      userId,
+      (from) => {
+        setTypers((prev) => new Set(prev).add(from))
+        clearTimeout(timers.get(from))
+        timers.set(
+          from,
+          setTimeout(() => {
+            setTypers((prev) => {
+              const next = new Set(prev)
+              next.delete(from)
+              return next
+            })
+          }, 4000),
+        )
+      },
+      () => {
+        fetchReadReceipts(conversationId)
+          .then((reads) => typingRef.current === chan && setReceipts(reads))
+          .catch(() => {})
+      },
+    )
     typingRef.current = chan
     return () => {
       for (const t of timers.values()) clearTimeout(t)
@@ -259,11 +271,18 @@ export function ThreadScreen({
     }
   }, [userId])
 
+  /** Someone you share no group with is waiting for an answer. */
+  const theirRequest = meta?.requestState === 'pending' && meta.requestedBy !== userId
+
   // Opening a thread reads it; so does every new message while you are here.
+  // A request does not count as read until it is answered: they would see it.
+  const mayRead = meta !== null && !theirRequest
   useEffect(() => {
-    if (messages === undefined) return
-    void markConversationRead(conversationId).catch(() => {})
-  }, [conversationId, messages])
+    if (messages === undefined || !mayRead) return
+    markConversationRead(conversationId)
+      .then(() => typingRef.current?.read())
+      .catch(() => {})
+  }, [conversationId, messages, mayRead])
 
   // Before paint, so the reader never sees the list jump.
   useLayoutEffect(() => {
@@ -286,19 +305,6 @@ export function ThreadScreen({
     window.addEventListener('scroll', onScroll, { passive: true })
     return () => window.removeEventListener('scroll', onScroll)
   }, [])
-
-  // The field grows with the draft, up to its max height. Measuring means
-  // collapsing it first, which can drag the page up under a reader at the
-  // end, so the scroll position is put back afterwards.
-  useLayoutEffect(() => {
-    const field = fieldRef.current
-    if (!field) return
-    const y = window.scrollY
-    const wasAtEnd = atEnd()
-    field.style.height = 'auto'
-    field.style.height = `${field.scrollHeight + field.offsetHeight - field.clientHeight}px`
-    window.scrollTo(0, wasAtEnd ? pageEnd() : y)
-  }, [body])
 
   // A reader resting on the end stays there when the page grows under them
   // (a reaction, "Seen", the typing line, a taller composer). The composer
@@ -338,7 +344,7 @@ export function ThreadScreen({
       await load()
       if (touched) await refreshOlder(touched)
     } catch (err) {
-      setError(err instanceof Error ? err.message : label)
+      setError(saidWhy(err, label))
     } finally {
       setBusy(false)
     }
@@ -364,17 +370,17 @@ export function ThreadScreen({
         commit(folded.list, folded.hasEarlier)
       }
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Could not load earlier messages')
+      setError(saidWhy(err, 'Earlier messages could not load. Try again.'))
     } finally {
       setLoadingEarlier(false)
     }
   }
 
-  // Block from a message, for chats that have no menu row for it. The same
-  // call as the menu's block: passing the conversation files a report for
-  // their latest message (guideline 1.2).
+  // From the options in a chat of two, or from one of their messages anywhere.
+  // Passing the conversation files a report for their latest message: a block
+  // has to reach us, not just hide them (guideline 1.2).
   function blockSender(senderId: string) {
-    void run('Could not block them', async () => {
+    void run('They could not be blocked. Try again.', async () => {
       await blockUserRpc(senderId, conversationId)
       if (meta?.kind === 'dm') {
         onBack()
@@ -386,52 +392,46 @@ export function ThreadScreen({
     })
   }
 
-  async function handleSend() {
-    const draft = body
-    const text = draft.trim()
-    if (text.length === 0 || busy) return
-    setBusy(true)
+  async function send(text: string): Promise<boolean> {
     setError(null)
     try {
       await sendMessage(conversationId, { body: text, replyToId: replyTo?.id ?? null })
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Could not send that')
-      setBusy(false)
-      return
+      setError(saidWhy(err, 'That did not send. Try again.'))
+      return false
     }
-    // Sent: free the composer now rather than hold it for the reload. The
-    // field stays live while sending, so keep anything typed since.
-    setBody((cur) => (cur.startsWith(draft) ? cur.slice(draft.length) : cur))
     setReplyTo(null)
-    setBusy(false)
     // Sending takes you to the end; load() keeps you there as it lands.
     window.scrollTo(0, pageEnd())
     void load()
+    return true
   }
 
-  function closeSheet() {
-    setActionFor(null)
-    setConfirmKind(null)
-  }
+  const react = (id: string, kind: MessageReactionKind) => void run('That did not go through. Try again.', () => toggleMessageReaction(id, kind), id)
 
+  const other = meta?.kind === 'dm' ? meta.otherUserId : null
   const title =
-    meta === null
-      ? 'Conversation'
-      : meta.kind === 'dm'
-        ? (meta.otherUserId ? (names.get(meta.otherUserId) ?? 'Someone') : 'Someone')
-        : (meta.title ?? 'Chat')
+    meta === null ? '' : meta.kind === 'dm' ? ((other && people.get(other)?.displayName) ?? 'Someone') : (meta.title ?? 'Chat')
   const isGroupish = meta !== null && meta.kind !== 'dm'
+  const openWho = other ? () => onOpenUser(other) : meta?.groupId ? () => onOpenGroup(meta.groupId as string) : null
+  const nameOf = (id: string) => (id === userId ? 'You' : people.get(id)?.displayName)
   const ordered = [...(messages ?? [])].reverse()
-  const pending = meta?.requestState === 'pending'
-  const iRequested = pending && meta?.requestedBy === userId
+  const iRequested = meta?.requestState === 'pending' && meta.requestedBy === userId
 
   // "Seen" sits under my newest message, if anyone else has read past it.
   const myLast = [...ordered].reverse().find((m) => m.senderId === userId && !m.deleted)
   const seenBy = myLast
-    ? receipts.filter(
-        (r) => r.userId !== userId && new Date(r.lastReadAt) >= new Date(myLast.createdAt),
-      )
-    : []
+    ? receipts.filter((r) => r.userId !== userId && new Date(r.lastReadAt) >= new Date(myLast.createdAt)).length
+    : 0
+  /** Two messages in a row from one person, close enough to read as one breath. */
+  const together = (a: MessageEntry | undefined, b: MessageEntry | undefined) =>
+    a !== undefined &&
+    b !== undefined &&
+    a.kind !== 'system' &&
+    b.kind !== 'system' &&
+    a.senderId === b.senderId &&
+    dayKey(a.createdAt) === dayKey(b.createdAt) &&
+    new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime() < PAUSE_MS
 
   return (
     <div className="flex min-h-[100dvh] flex-col px-5">
@@ -439,666 +439,225 @@ export function ThreadScreen({
           in a long thread, with the menu and any error held under them. It
           carries the top safe area itself: stuck at 0 it would otherwise
           slide under the status bar. */}
-      <div className="sticky top-0 z-10 -mx-5 mb-3 border-b border-line/50 bg-bg/90 px-5 pb-3 pt-safe backdrop-blur-md">
-      <header className="mp-rise flex items-center gap-3">
-        <button
-          type="button"
-          onClick={onBack}
-          aria-label="Back"
-          className="grid h-11 w-11 shrink-0 place-items-center rounded-full border border-line/60 text-text transition-colors hover:text-teal active:bg-surface-2"
-        >
-          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden>
-            <path d="m15 5-7 7 7 7" />
-          </svg>
-        </button>
-        <h1 className="min-w-0 flex-1 truncate font-display text-[18px] font-semibold leading-tight">
-          {title}
-        </h1>
-        <button
-          type="button"
-          onClick={() => setMenuOpen((v) => !v)}
-          aria-label="Conversation options"
-          aria-expanded={menuOpen}
-          // Nothing to open until the chat's details are in.
-          disabled={!meta}
-          className="grid h-11 w-11 shrink-0 place-items-center rounded-full border border-line/60 text-muted transition-colors hover:text-text active:bg-surface-2 disabled:opacity-50"
-        >
-          <svg width="15" height="15" viewBox="0 0 24 24" fill="currentColor" aria-hidden>
-            <circle cx="5" cy="12" r="1.7" />
-            <circle cx="12" cy="12" r="1.7" />
-            <circle cx="19" cy="12" r="1.7" />
-          </svg>
-        </button>
-      </header>
+      <div className="bleed sticky top-0 z-10 bg-surface pb-3 pt-safe">
+        <header className="flex min-h-11 items-center gap-3">
+          <BackButton onClick={onBack} />
+          <h1 className="min-w-0 flex-1">
+            <button
+              type="button"
+              disabled={openWho === null}
+              onClick={() => openWho?.()}
+              className="flex max-w-full items-center gap-3 text-left active:opacity-70"
+            >
+              {meta &&
+                (isGroupish ? (
+                  <GroupMark groupId={meta.groupId ?? meta.conversationId} name={title} size={40} />
+                ) : (
+                  <Avatar avatarKey={other ? people.get(other)?.avatarKey : null} displayName={title} color={colorForUser(other ?? conversationId)} size={40} />
+                ))}
+              <span className="t-h3 min-w-0 truncate py-1">{title}</span>
+            </button>
+          </h1>
+          {/* Nothing to open until the chat's details are in. */}
+          {meta && <SettingsButton label="Options" open={menuOpen} onClick={() => setMenuOpen((v) => !v)} />}
+        </header>
 
-      {menuOpen && meta && (
-        <div className="mp-rise mt-3 overflow-hidden rounded-2xl border border-line bg-surface-2">
-          <button
-            type="button"
-            disabled={busy}
-            onClick={() => {
-              setMenuOpen(false)
-              void run('Could not change that', () =>
-                setConversationPrefs(conversationId, { muted: !meta.muted }),
-              )
-            }}
-            className="flex min-h-11 w-full items-center justify-between px-4 py-3 text-left text-[13px] font-medium transition-colors active:bg-surface disabled:opacity-50"
-          >
-            {meta.muted ? 'Unmute this chat' : 'Mute this chat'}
-            <span className="font-mono text-[10px] uppercase tracking-wide text-muted">
-              {meta.muted ? 'muted' : 'notifications on'}
-            </span>
-          </button>
-          <button
-            type="button"
-            disabled={busy}
-            onClick={() => {
-              setMenuOpen(false)
-              if (meta.archived) {
-                // Stays open: the chat is back in the inbox, and this is it.
-                void run('Could not unarchive that', () =>
-                  setConversationPrefs(conversationId, { archived: false }),
-                )
-              } else {
-                void run('Could not archive that', async () => {
-                  await setConversationPrefs(conversationId, { archived: true })
-                  onBack()
-                })
-              }
-            }}
-            className="flex min-h-11 w-full items-center px-4 py-3 text-left text-[13px] font-medium transition-colors active:bg-surface disabled:opacity-50"
-          >
-            {meta.archived ? 'Unarchive' : 'Archive'}
-          </button>
-          {meta.kind === 'custom' && (
-            <button
-              type="button"
-              disabled={busy}
-              onClick={() => {
-                setMenuOpen(false)
-                void run('Could not leave that chat', async () => {
-                  await leaveChat(conversationId)
-                  onBack()
-                })
-              }}
-              className="flex min-h-11 w-full items-center px-4 py-3 text-left text-[13px] font-medium text-coral transition-colors active:bg-surface disabled:opacity-50"
-            >
-              Leave this chat
-            </button>
-          )}
-          {meta.kind === 'dm' && meta.otherUserId && (
-            <button
-              type="button"
-              disabled={busy}
-              onClick={() => {
-                setMenuOpen(false)
-                setConfirmBlock(true)
-              }}
-              className="flex min-h-11 w-full items-center px-4 py-3 text-left text-[13px] font-medium text-coral transition-colors active:bg-surface disabled:opacity-50"
-            >
-              Block {title}
-            </button>
-          )}
-        </div>
-      )}
+        {menuOpen && meta && (
+          <ChatOptions
+            meta={meta}
+            name={title}
+            busy={busy}
+            onMute={(muted) => void run('That did not change. Try again.', () => setConversationPrefs(conversationId, { muted }))}
+            onArchive={(archived) =>
+              void run('That did not change. Try again.', async () => {
+                await setConversationPrefs(conversationId, { archived })
+                // Out of the archive it stays open: the chat is back, and this is it.
+                if (archived) onBack()
+                else setMenuOpen(false)
+              })
+            }
+            onLeave={() =>
+              void run('You could not leave. Try again.', async () => {
+                await leaveChat(conversationId)
+                onBack()
+              })
+            }
+            onBlock={() => other && blockSender(other)}
+          />
+        )}
 
-      {confirmBlock && meta?.otherUserId && (
-        <div className="mp-rise mt-3 rounded-2xl border border-coral/30 bg-coral/5 p-4">
-          <p className="text-[13px] font-semibold leading-snug text-coral">
-            Block {title}?
-          </p>
-          {/* Precise on purpose: a block STOPS a DM, but in a group chat it
-              can only hide, because you are both legitimately in the room. */}
-          <p className="mt-1.5 text-[12px] leading-snug text-muted">{BLOCK_COPY}</p>
-          <div className="mt-3 flex items-center gap-2">
-            <button
-              type="button"
-              onClick={() => setConfirmBlock(false)}
-              className="flex-1 rounded-full border border-line py-2 text-[12px] font-semibold text-muted transition-colors hover:text-text"
-            >
-              Cancel
-            </button>
-            <button
-              type="button"
-              disabled={busy}
-              onClick={() => {
-                const other = meta.otherUserId
-                setConfirmBlock(false)
-                if (!other) return
-                void run('Could not block them', async () => {
-                  // Pass the conversation so the block files a report for
-                  // their latest message: blocking has to reach us, not just
-                  // hide them (guideline 1.2).
-                  await blockUserRpc(other, conversationId)
-                  onBack()
-                })
-              }}
-              className="flex-1 rounded-full bg-coral/90 py-2 text-[12px] font-bold text-bg disabled:opacity-50"
-            >
-              Block
-            </button>
-          </div>
-        </div>
-      )}
-
-      {/* The first load's error is shown with its retry, down in the list. */}
-      {error && messages !== undefined && (
-        <p role="alert" className="mp-rise mt-2 text-[13px] leading-snug text-coral">
-          {error}
-        </p>
-      )}
+        {/* The first load's error is shown with its retry, down in the list. */}
+        {error && messages !== undefined && <Problem className="bleed-x -mb-3 mt-3">{error}</Problem>}
       </div>
 
       {/* Etiquette, not enforcement: RLS already stops anyone SEEING a score
           early, and people can text outside the app anyway. */}
-      {blindRound && (
-        <p className="mp-rise mb-3 rounded-2xl border border-gold/30 bg-gold/5 px-4 py-2.5 text-[12px] leading-snug text-muted">
-          A blind round is running. No spoilers until everyone has locked in.
-        </p>
-      )}
-
-      {iRequested && (
-        <p className="mp-rise mb-3 rounded-2xl border border-line bg-surface-2 px-4 py-2.5 text-[12px] leading-snug text-muted">
-          Waiting for them to accept. You can send one message until they do.
-        </p>
-      )}
+      {blindFilm && <p className="t-small bleed bg-surface-2 py-3">{blindFilm} is being scored blind. No spoilers until everyone has locked.</p>}
+      {iRequested && <p className="t-small bleed bg-surface-2 py-3">Waiting for them to accept. You can send one message until they do.</p>}
 
       {/* ---- the messages ---- */}
-      <div className="min-h-0 flex-1 pb-3">
+      <div className="min-h-0 flex-1 pb-5">
         {hasEarlier && (
-          <div className="flex justify-center">
-            <button
-              type="button"
-              disabled={loadingEarlier}
-              onClick={() => void showEarlier()}
-              className="min-h-11 rounded-full border border-line px-4 text-[12px] font-semibold text-muted transition-colors hover:text-text disabled:opacity-50"
-            >
-              {loadingEarlier ? 'Loading…' : 'Show earlier messages'}
-            </button>
-          </div>
+          <Action disabled={loadingEarlier} icon={null} onClick={() => void showEarlier()}>
+            {loadingEarlier ? 'One moment…' : 'Show earlier messages'}
+          </Action>
         )}
         {messages === undefined ? (
           error ? (
             // A failed first load used to sit on "Loading…" for good.
-            <div className="py-10 text-center">
-              <p role="alert" className="text-[13px] leading-snug text-coral">
-                {error}
-              </p>
-              <button
-                type="button"
-                onClick={() => {
-                  setError(null)
-                  void load()
-                }}
-                className="mt-3 min-h-11 rounded-full border border-teal/40 bg-teal/10 px-5 text-[13px] font-semibold text-teal transition-colors hover:bg-teal/20"
-              >
-                Try again
-              </button>
-            </div>
+            <Problem
+              className="bleed-x mt-4"
+              onRetry={() => {
+                setError(null)
+                void load()
+              }}
+            >
+              This chat could not load.
+            </Problem>
           ) : (
-            <p className="py-10 text-center text-[13px] text-muted">Loading…</p>
+            <div className="pt-6">
+              <LoadingCards label="Opening the chat…" />
+            </div>
           )
         ) : ordered.length === 0 ? (
-          <p className="py-10 text-center text-[13px] leading-snug text-muted">
-            Nothing here yet. Say the first thing.
-          </p>
+          <div className="pt-10">
+            <Sticker name="shouting" className="mb-4 h-32" />
+            <h2 className="t-h2">Say the first thing</h2>
+            <p className="t-body mt-2 text-muted">{isGroupish ? 'Everyone in the group reads it here.' : `Only you and ${title} read it.`}</p>
+          </div>
         ) : (
           ordered.map((m, i) => {
             const prev = ordered[i - 1]
             const newDay = !prev || dayKey(prev.createdAt) !== dayKey(m.createdAt)
             const mine = m.senderId === userId
-            const startsRun =
-              newDay || !prev || prev.senderId !== m.senderId || prev.kind === 'system'
-            const reacted = REACTIONS.filter((r) => m.reactions[r.kind] > 0)
-
-            if (m.kind === 'system') {
-              return (
-                <div key={m.id}>
-                  {newDay && <DaySeparator iso={m.createdAt} />}
-                  <p className="py-2 text-center font-mono text-[10px] uppercase tracking-[0.14em] text-muted">
-                    {m.body}
-                  </p>
-                </div>
-              )
-            }
-
             return (
-              <div key={m.id}>
-                {newDay && <DaySeparator iso={m.createdAt} />}
-                <div
-                  className={`flex items-end gap-2 ${startsRun ? 'mt-3' : 'mt-1'} ${
-                    mine ? 'flex-row-reverse' : ''
-                  }`}
-                >
-                  {isGroupish && !mine ? (
-                    startsRun ? (
-                      <Avatar
-                        avatarKey={m.senderAvatarKey}
-                        displayName={m.senderName}
-                        color={colorForUser(m.senderId)}
-                        size={26}
-                      />
-                    ) : (
-                      <span aria-hidden className="w-[26px] shrink-0" />
-                    )
-                  ) : null}
-                  <div className="max-w-[78%]">
-                    {isGroupish && !mine && startsRun && (
-                      <p className="mb-0.5 px-1 font-mono text-[10px] text-muted">
-                        {m.senderName}
-                      </p>
-                    )}
-                    {m.replyTo && (
-                      <p className="mb-1 truncate rounded-lg border border-teal/25 bg-surface-2 px-2 py-1 text-[11px] leading-snug text-muted">
-                        {m.replyTo.deleted ? 'Message deleted' : m.replyTo.preview}
-                      </p>
-                    )}
-                    {/* The whole bubble opens the actions: reactions, reply,
-                        delete, report. Long-press is not reachable in a
-                        webview, so a plain tap it is. */}
-                    <button
-                      type="button"
-                      onClick={() => !m.deleted && setActionFor(m)}
-                      disabled={m.deleted}
-                      className="block w-full text-left disabled:cursor-default"
-                    >
-                      {m.deleted ? (
-                        <span className="block rounded-2xl border border-line px-3.5 py-2 text-[13px] italic text-muted">
-                          Message deleted
-                        </span>
-                      ) : m.shareTitle ? (
-                        <span
-                          className={`flex w-full items-center gap-3 rounded-2xl border p-2 transition-colors active:brightness-110 ${
-                            mine ? 'border-teal/40 bg-teal/10' : 'border-line bg-surface-2'
-                          }`}
-                        >
-                          {m.shareTitle.posterPath ? (
-                            <img
-                              src={posterUrl(m.shareTitle.posterPath, 'w92')}
-                              alt=""
-                              loading="lazy"
-                              className="h-14 w-9 shrink-0 rounded-md object-cover"
-                            />
-                          ) : (
-                            <span
-                              aria-hidden
-                              className="grid h-14 w-9 shrink-0 place-items-center rounded-md bg-line font-display text-sm font-semibold text-bg"
-                            >
-                              {m.shareTitle.name.charAt(0)}
-                            </span>
-                          )}
-                          <span className="min-w-0 flex-1">
-                            <span className="block truncate text-[13px] font-semibold">
-                              {m.shareTitle.name}
-                            </span>
-                            <span className="block font-mono text-[10px] uppercase tracking-wide text-muted">
-                              {m.shareTitle.mediaType === 'movie' ? 'Film' : 'TV'}
-                            </span>
-                            {/* the "say something with it" note rides the card */}
-                            {m.body && (
-                              <span className="mt-1 block whitespace-pre-wrap break-words text-[13px] leading-snug text-text">
-                                {m.body}
-                              </span>
-                            )}
-                          </span>
-                        </span>
-                      ) : m.sharePlaylist ? (
-                        <span
-                          className={`block rounded-2xl border px-3.5 py-2 text-[13px] ${
-                            mine ? 'border-teal/40 bg-teal/10' : 'border-line bg-surface-2'
-                          }`}
-                        >
-                          <span className="block font-mono text-[10px] uppercase tracking-wide text-muted">
-                            Playlist
-                          </span>
-                          <span className="font-semibold">{m.sharePlaylist.name}</span>
-                          {m.body && (
-                            <span className="mt-1 block whitespace-pre-wrap break-words leading-snug">
-                              {m.body}
-                            </span>
-                          )}
-                        </span>
-                      ) : (
-                        <span
-                          className={`block whitespace-pre-wrap break-words rounded-2xl px-3.5 py-2 text-[14px] leading-snug transition-colors active:brightness-110 ${
-                            mine
-                              ? 'bg-teal/15 text-text'
-                              : 'border border-line bg-surface-2 text-text'
-                          }`}
-                        >
-                          {m.body}
-                        </span>
-                      )}
-                    </button>
-                    {reacted.length > 0 && (
-                      <div className={`mt-1 flex flex-wrap gap-1 ${mine ? 'justify-end' : ''}`}>
-                        {reacted.map((r) => (
-                          <button
-                            key={r.kind}
-                            type="button"
-                            disabled={busy}
-                            onClick={() =>
-                              void run(
-                                'Could not react',
-                                () => toggleMessageReaction(m.id, r.kind),
-                                m.id,
-                              )
-                            }
-                            aria-label={`${r.label}, ${m.reactions[r.kind]}`}
-                            className={`flex items-center gap-1 rounded-full border px-2 py-0.5 text-[11px] transition-colors disabled:opacity-50 ${
-                              m.myReaction === r.kind
-                                ? 'border-teal/50 bg-teal/10'
-                                : 'border-line bg-surface-2'
-                            }`}
-                          >
-                            <span aria-hidden>{r.glyph}</span>
-                            <span className="tabular font-mono text-[10px] text-muted">
-                              {m.reactions[r.kind]}
-                            </span>
-                          </button>
-                        ))}
-                      </div>
-                    )}
-                    <p
-                      className={`mt-0.5 px-1 font-mono text-[9px] text-muted ${
-                        mine ? 'text-right' : ''
-                      }`}
-                    >
-                      {timeLabel(m.createdAt)}
-                      {m.shareTitle && m.shareTitle.tmdbId !== null && (
-                        <>
-                          {', '}
-                          {/* Small on purpose: the ::after is its 44px tap
-                              target. */}
-                          <button
-                            type="button"
-                            onClick={() =>
-                              m.shareTitle?.tmdbId != null &&
-                              onOpenTitle(m.shareTitle.tmdbId, m.shareTitle.mediaType)
-                            }
-                            className="relative underline decoration-dotted underline-offset-2 hover:text-teal after:absolute after:left-1/2 after:top-1/2 after:h-11 after:w-11 after:-translate-x-1/2 after:-translate-y-1/2 after:content-['']"
-                          >
-                            open
-                          </button>
-                        </>
-                      )}
-                    </p>
-                    {/* Under the message it is about. Trailing the whole list
-                        put it under their reply. */}
-                    {m.id === myLast?.id && seenBy.length > 0 && (
-                      <p className="mt-0.5 px-1 text-right font-mono text-[9px] uppercase tracking-[0.14em] text-muted">
-                        Seen{isGroupish ? ` by ${seenBy.length}` : ''}
-                      </p>
-                    )}
-                  </div>
-                </div>
-              </div>
+              <Fragment key={m.id}>
+                {newDay && <h2 className={`t-row ${i === 0 ? 'mt-5' : 'mt-9'}`}>{dayLabel(m.createdAt)}</h2>}
+                {m.kind === 'system' ? (
+                  <p className="t-small mt-4 text-muted">{m.body}</p>
+                ) : (
+                  <ChatMessage
+                    message={m}
+                    mine={mine}
+                    named={isGroupish && !mine}
+                    startsRun={!together(prev, m)}
+                    endsRun={!together(m, ordered[i + 1])}
+                    quoted={m.replyTo ? nameOf(m.replyTo.senderId) : undefined}
+                    seen={m.id === myLast?.id && seenBy > 0 ? (isGroupish ? `seen by ${seenBy}` : 'seen') : undefined}
+                    busy={busy}
+                    onActions={() => setActionFor(m)}
+                    onReact={(kind) => react(m.id, kind)}
+                    onOpenTitle={onOpenTitle}
+                    onOpenPlaylist={onOpenPlaylist}
+                  />
+                )}
+              </Fragment>
             )
           })
         )}
         {typers.size > 0 && (
-          <p className="mt-2 flex items-center gap-1.5 px-1 text-[12px] italic text-muted">
-            <span aria-hidden className="flex gap-0.5">
-              <span className="h-1 w-1 rounded-full bg-muted" />
-              <span className="h-1 w-1 rounded-full bg-muted" />
-              <span className="h-1 w-1 rounded-full bg-muted" />
-            </span>
-            {typers.size === 1
-              ? `${names.get([...typers][0]) ?? 'Someone'} is typing…`
-              : `${typers.size} people are typing…`}
+          <p className="t-small mt-4 text-muted">
+            {typers.size === 1 ? `${nameOf([...typers][0]) ?? 'Someone'} is typing…` : `${typers.size} people are typing…`}
           </p>
         )}
         <div ref={bottomRef} />
       </div>
 
-      {/* ---- composer ---- */}
-      <div className="sticky bottom-0 -mx-5 border-t border-line/50 bg-bg/90 px-5 pb-safe pt-3 backdrop-blur-md">
+      {/* ---- where you write ---- */}
+      <div className="bleed-x sticky bottom-0 z-10 bg-surface pb-[env(safe-area-inset-bottom)]">
         {notice && (
-          <p role="status" className="mb-2 text-[12px] leading-snug text-teal">
+          <p role="status" className="t-small bg-surface-2 px-5 py-3 font-bold">
             {notice}
           </p>
         )}
-        {termsOk === false ? (
+        {theirRequest ? (
+          // Their notification opens this page, not the inbox. No field yet:
+          // writing back would accept them without saying so.
+          <div className="px-5 pt-5">
+            <p className="t-h3 break-words">{title} wants to talk</p>
+            <p className="t-body mb-4 mt-1.5">{REQUEST_NOTE}</p>
+            <RequestAnswer
+              name={title}
+              busy={busy}
+              onAccept={() => void run('That did not go through. Try again.', () => acceptDmRequest(conversationId))}
+              onIgnore={() =>
+                void run('That did not go through. Try again.', async () => {
+                  await declineDmRequest(conversationId)
+                  onBack()
+                })
+              }
+              onBlock={other ? () => blockSender(other) : undefined}
+            />
+          </div>
+        ) : termsOk === false ? (
           // The house rules, shown BEFORE the first message rather than as a
           // rejected send (App Review 1.2: zero-tolerance agreement).
-          <div className="rounded-2xl border border-line bg-surface-2 p-4">
-            <p className="text-[13px] font-semibold leading-snug">House rules</p>
-            <p className="mt-1.5 text-[12px] leading-snug text-muted">
-              No harassment, hate, or objectionable content, in public or in a
-              private chat. Accounts that post it are removed. You can report
-              any message and block anyone.
+          <div className="pt-5">
+            <p className="t-h3 px-5">House rules</p>
+            <p className="t-body mb-4 mt-1.5 px-5">
+              No harassment, hate, or objectionable content, in public or in a private chat. Accounts that post it are
+              removed. You can report any message and block anyone.
             </p>
-            <button
-              type="button"
+            <CtaButton
               disabled={busy}
               onClick={() =>
-                void run('Could not save that', async () => {
+                void run('That did not save. Try again.', async () => {
                   await acceptDiscussionTerms()
                   setTermsOk(true)
                 })
               }
-              className="mt-3 w-full rounded-full border border-teal/40 bg-teal/10 py-2.5 text-[13px] font-semibold text-teal transition-colors hover:bg-teal/20 disabled:opacity-50"
             >
               Agree and start messaging
-            </button>
+            </CtaButton>
           </div>
         ) : (
-        <>
-        {replyTo && (
-          <div className="mb-2 flex items-center gap-2 rounded-xl border border-teal/25 bg-surface-2 px-2.5 py-1.5">
-            <span className="min-w-0 flex-1 truncate text-[11px] leading-snug text-muted">
-              Replying to{' '}
-              <span className="font-semibold">
-                {replyTo.senderId === userId ? 'yourself' : replyTo.senderName}
-              </span>
-              : {replyTo.body || replyTo.shareTitle?.name || replyTo.sharePlaylist?.name}
-            </span>
-            <button
-              type="button"
-              onClick={() => setReplyTo(null)}
-              aria-label="Cancel reply"
-              className="grid h-6 w-6 shrink-0 place-items-center rounded-full text-muted hover:text-text"
-            >
-              <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" aria-hidden>
-                <path d="M6 6l12 12M18 6 6 18" />
-              </svg>
-            </button>
-          </div>
-        )}
-        <div className="flex items-end gap-1.5">
-          {/* Never disabled: that drops focus, which closes the keyboard
-              between messages. */}
-          <textarea
-            ref={fieldRef}
-            rows={1}
-            maxLength={4000}
-            value={body}
-            aria-label="Write a message"
-            placeholder="Message…"
-            onChange={(e) => {
-              setBody(e.target.value)
-              // Throttled to one ping a second: this fires per keystroke.
-              const now = Date.now()
-              if (e.target.value.length > 0 && now - lastPingRef.current > 1000) {
-                lastPingRef.current = now
-                typingRef.current?.ping()
-              }
-            }}
-            className={`max-h-28 flex-1 resize-none ${fieldClassSm}`}
+          <Composer
+            draftKey={`${userId}/${conversationId}`}
+            replyTo={replyTo}
+            replyName={replyTo ? (replyTo.senderId === userId ? 'yourself' : replyTo.senderName) : ''}
+            onCancelReply={() => setReplyTo(null)}
+            onSend={send}
+            onTyping={() => typingRef.current?.ping()}
           />
-          <button
-            type="button"
-            // The tap must not take focus from the field, for the same reason.
-            onMouseDown={(e) => e.preventDefault()}
-            onClick={() => void handleSend()}
-            disabled={busy || body.trim().length === 0}
-            className="min-h-11 shrink-0 rounded-full border border-teal/40 bg-teal/10 px-4 py-2 text-[12px] font-semibold text-teal transition-colors hover:bg-teal/20 disabled:opacity-50"
-          >
-            {busy ? 'Sending…' : 'Send'}
-          </button>
-        </div>
-        </>
         )}
       </div>
 
-      {/* ---- message actions ---- */}
-      {/* Through the app's Sheet, which holds focus and closes on Escape or
-          a tap outside. */}
       {actionFor && (
-        <Sheet label="Message options" onClose={closeSheet}>
-            <div className="flex flex-wrap justify-center gap-2">
-              {REACTIONS.map((r) => (
-                <button
-                  key={r.kind}
-                  type="button"
-                  disabled={busy}
-                  onClick={() => {
-                    const id = actionFor.id
-                    closeSheet()
-                    void run('Could not react', () => toggleMessageReaction(id, r.kind), id)
-                  }}
-                  aria-label={r.label}
-                  className={`grid h-11 w-11 place-items-center rounded-full border text-[20px] transition-colors disabled:opacity-50 ${
-                    actionFor.myReaction === r.kind
-                      ? 'border-teal/50 bg-teal/10'
-                      : 'border-line bg-surface-2'
-                  }`}
-                >
-                  <span aria-hidden>{r.glyph}</span>
-                </button>
-              ))}
-            </div>
-
-            {confirmKind ? (
-              <div className="mt-4 rounded-2xl border border-coral/30 bg-coral/5 p-4">
-                {confirmKind === 'block' ? (
-                  <>
-                    <p className="text-[13px] font-semibold leading-snug text-coral">
-                      Block {actionFor.senderName}?
-                    </p>
-                    <p className="mt-1.5 text-[12px] leading-snug text-muted">{BLOCK_COPY}</p>
-                  </>
-                ) : (
-                  <p className="text-[13px] leading-snug text-muted">
-                    {confirmKind === 'delete'
-                      ? 'Delete your message? The words go; a reply to it keeps its place.'
-                      : 'Report this message? It goes to review, and in a one-to-one chat it is hidden from you straight away.'}
-                  </p>
-                )}
-                <div className="mt-3 flex items-center gap-2">
-                  <button
-                    type="button"
-                    onClick={() => setConfirmKind(null)}
-                    className="min-h-11 flex-1 rounded-full border border-line py-2 text-[12px] font-semibold text-muted"
-                  >
-                    {confirmKind === 'block' ? 'Cancel' : 'Keep it'}
-                  </button>
-                  <button
-                    type="button"
-                    disabled={busy}
-                    onClick={() => {
-                      const { id, senderId } = actionFor
-                      const kind = confirmKind
-                      closeSheet()
-                      if (kind === 'block') {
-                        blockSender(senderId)
-                      } else if (kind === 'delete') {
-                        void run('Could not delete that', () => deleteMessage(id), id)
-                      } else {
-                        void run(
-                          'Could not report that',
-                          async () => {
-                            await reportMessage(id, null)
-                            setNotice('Reported. It goes to review.')
-                          },
-                          id,
-                        )
-                      }
-                    }}
-                    className="min-h-11 flex-1 rounded-full bg-coral/90 py-2 text-[12px] font-bold text-bg disabled:opacity-50"
-                  >
-                    {confirmKind === 'delete' ? 'Delete' : confirmKind === 'block' ? 'Block' : 'Report'}
-                  </button>
-                </div>
-              </div>
-            ) : (
-              <div className="mt-4 divide-y divide-line/50">
-                {/* Tapping the card opens these actions, so the film gets
-                    the first row. */}
-                {actionFor.shareTitle && actionFor.shareTitle.tmdbId !== null && (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      const share = actionFor.shareTitle
-                      closeSheet()
-                      if (share?.tmdbId != null) onOpenTitle(share.tmdbId, share.mediaType)
-                    }}
-                    className="min-h-11 w-full truncate py-3 text-left text-[14px] font-medium transition-colors active:text-teal"
-                  >
-                    Open {actionFor.shareTitle.name}
-                  </button>
-                )}
-                <button
-                  type="button"
-                  onClick={() => {
-                    setReplyTo(actionFor)
-                    closeSheet()
-                  }}
-                  className="w-full py-3 text-left text-[14px] font-medium transition-colors active:text-teal"
-                >
-                  Reply
-                </button>
-                {actionFor.senderId === userId ? (
-                  <button
-                    type="button"
-                    onClick={() => setConfirmKind('delete')}
-                    className="w-full py-3 text-left text-[14px] font-medium text-coral"
-                  >
-                    Delete
-                  </button>
-                ) : (
-                  <>
-                    <button
-                      type="button"
-                      onClick={() => setConfirmKind('report')}
-                      className="w-full py-3 text-left text-[14px] font-medium text-coral"
-                    >
-                      Report
-                    </button>
-                    {/* Without this, blocking someone in a group chat meant
-                        opening a direct chat with them first. */}
-                    <button
-                      type="button"
-                      onClick={() => setConfirmKind('block')}
-                      className="min-h-11 w-full truncate py-3 text-left text-[14px] font-medium text-coral"
-                    >
-                      Block {actionFor.senderName}
-                    </button>
-                  </>
-                )}
-                <button
-                  type="button"
-                  data-sheet-close
-                  className="w-full py-3 text-left text-[14px] font-medium text-muted"
-                >
-                  Cancel
-                </button>
-              </div>
-            )}
-        </Sheet>
+        <MessageSheet
+          key={actionFor.id}
+          message={actionFor}
+          mine={actionFor.senderId === userId}
+          busy={busy}
+          onClose={() => setActionFor(null)}
+          onReact={(kind) => {
+            setActionFor(null)
+            react(actionFor.id, kind)
+          }}
+          onReply={() => {
+            setActionFor(null)
+            setReplyTo(actionFor)
+          }}
+          onDelete={() => {
+            setActionFor(null)
+            void run('It could not be deleted. Try again.', () => deleteMessage(actionFor.id), actionFor.id)
+          }}
+          onReport={() => {
+            setActionFor(null)
+            void run(
+              'It could not be reported. Try again.',
+              async () => {
+                await reportMessage(actionFor.id, null)
+                setNotice('Reported. It goes to review.')
+              },
+              actionFor.id,
+            )
+          }}
+          onBlock={() => {
+            setActionFor(null)
+            blockSender(actionFor.senderId)
+          }}
+        />
       )}
-    </div>
-  )
-}
-
-function DaySeparator({ iso }: { iso: string }) {
-  return (
-    <div className="my-4 flex items-center gap-3">
-      <span aria-hidden className="h-px flex-1 bg-line/60" />
-      <span className="font-mono text-[10px] uppercase tracking-[0.14em] text-muted">
-        {dayLabel(iso)}
-      </span>
-      <span aria-hidden className="h-px flex-1 bg-line/60" />
     </div>
   )
 }

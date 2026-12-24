@@ -1,43 +1,97 @@
 @import "tailwindcss";
 
 /* ----------------------------------------------------------------------------
-   Mash Potato — design tokens (LOCKED). Defined in @theme so Tailwind v4
-   generates matching utilities: bg-surface, text-teal, border-line,
-   font-display, font-mono, etc.
+   House Lights (DESIGN.md). The film brings the colour and the app keeps quiet.
+
+   Two layers. The film's raw tones (--dim, --lit, --ink …) are set in JS from
+   the poster (lib/ground.ts); the values here are the house teal, for the
+   moment before any film. The TOKENS below them are roles, and a role's tone
+   depends on the lights: `bg-bg text-text` is right on both grounds, so a
+   component never asks which one it is on.
 ---------------------------------------------------------------------------- */
 @theme {
-  /* Surfaces */
-  --color-bg: #15121b;
-  --color-surface: #1e1926;
-  --color-surface-2: #271f31;
-  --color-line: #352b42;
+  --color-bg: #00424a;
+  --color-surface: #00313a;
+  --color-surface-2: #005761;
+  --color-line: #11656f;
+  --color-text: #f2f0eb;
+  --color-muted: #c0d6d9;
+  --color-accent: #51cdc8;
+  --color-on-accent: #00191c;
+  --color-alert: #ffc9a8;
 
-  /* Text */
-  --color-text: #f3eee5;
-  --color-muted: #9c93ab;
+  /* The film's own tones, for a block that sets its ground itself. */
+  --color-dim: var(--dim);
+  --color-deep: var(--deep);
+  --color-raise: var(--raise);
+  --color-lit: var(--lit);
+  --color-step: var(--step);
+  --color-ink: var(--ink);
+  --color-light: var(--light);
 
-  /* Score system */
-  --color-gold: #e7b24e; /* personal / your weighted score */
-  --color-teal: #51c5be; /* group / the "Mashed" consensus  */
-  --color-coral: #e07a5f; /* low scores / divergence         */
-  --color-lime: #c9d14e; /* top of the 1->10 score ramp     */
+  --font-display: "Mona Sans", ui-sans-serif, system-ui, sans-serif;
+  --font-body: "Mona Sans", ui-sans-serif, system-ui, sans-serif;
 
-  /* Type */
-  --font-display: "Bricolage Grotesque", ui-sans-serif, system-ui, sans-serif; /* display + big scores */
-  --font-body: "Hanken Grotesk", ui-sans-serif, system-ui, sans-serif; /* UI / body */
-  --font-mono: "Azeret Mono", ui-monospace, SFMono-Regular, monospace; /* numeric readouts */
+  /* Square everywhere. People are the only circles. */
+  --radius-*: initial;
 }
 
-/* Clears the iOS status bar / Dynamic Island so top-of-screen content isn't
-   hugging the notch. Falls back to a sane minimum where there's no inset (flat
-   screens, the browser preview). Applied to each screen's top container rather
-   than the body, so the min-h-dvh gate screens don't overflow. */
-.pt-safe {
-  padding-top: max(1.75rem, calc(env(safe-area-inset-top) + 0.65rem));
+:root {
+  --dim: #00424a;
+  --deep: #00313a;
+  --raise: #005761;
+  --lit: #51cdc8;
+  --step: #44b7b2;
+  --ink: #00191c;
+  --light: #f2f0eb;
+  --muted-dim: #c0d6d9;
+  --muted-lit: #003d44;
+  --line-dim: #11656f;
+  --line-lit: #2e9490;
+  --alert-dim: #ffc9a8;
+  --alert-lit: #6b0004;
+  --lit-accent: #f2f0eb;
+  --lit-on-accent: #00191c;
+  --mp-ease: cubic-bezier(.22, 1, .36, 1);
 }
-.pb-safe {
-  padding-bottom: max(2rem, calc(env(safe-area-inset-bottom) + 0.75rem));
+
+/* Lights down: every page, and all of blind scoring. */
+:root,
+.mp-down {
+  --color-bg: var(--dim);
+  --color-surface: var(--deep);
+  --color-surface-2: var(--raise);
+  --color-line: var(--line-dim);
+  --color-text: var(--light);
+  --color-muted: var(--muted-dim);
+  --color-accent: var(--lit);
+  --color-on-accent: var(--ink);
+  --color-alert: var(--alert-dim);
 }
+/* Lights up: the Reveal, and anything that quotes one. */
+:root.mp-up,
+.mp-up {
+  --color-bg: var(--lit);
+  --color-surface: var(--step);
+  --color-surface-2: var(--step);
+  --color-line: var(--line-lit);
+  --color-text: var(--ink);
+  --color-muted: var(--muted-lit);
+  --color-accent: var(--lit-accent);
+  --color-on-accent: var(--lit-on-accent);
+  --color-alert: var(--alert-lit);
+}
+/* A block with its own lights inside a page that has others. */
+.mp-down:not(:root),
+.mp-up:not(:root) {
+  background-color: var(--color-bg);
+  color: var(--color-text);
+}
+
+/* Clears the iOS status bar / Dynamic Island. Applied to each screen's top
+   container rather than the body, so min-h-dvh gate screens don't overflow. */
+.pt-safe { padding-top: max(1.75rem, calc(env(safe-area-inset-top) + 0.65rem)); }
+.pb-safe { padding-bottom: max(1.25rem, calc(env(safe-area-inset-bottom) + 0.25rem)); }
 
 /* ---- Base ---- */
 html {
@@ -45,20 +99,20 @@ html {
   color-scheme: dark;
   -webkit-tap-highlight-color: transparent;
   /* Native-app feel: no rubber-band bounce past the edges (which visibly
-     drags the fixed bottom nav on iOS) and no sideways panning.
+     drags the fixed tab bar on iOS) and no sideways panning.
      overflow-x must be CLIP, not hidden: hidden turns the root into a scroll
      container in iOS WKWebView, which detaches position:fixed from the
-     viewport — the bottom nav drifts mid-screen while scrolling. clip blocks
+     viewport, so the tab bar drifts mid-screen while scrolling. clip blocks
      sideways panning without creating a scroll container. */
   overscroll-behavior: none;
   overflow-x: clip;
   width: 100%;
+  /* the lights change; they do not cut */
+  transition: background-color 420ms ease;
 }
+html.mp-up { color-scheme: light; }
 
-::selection {
-  background: color-mix(in oklab, var(--color-gold) 35%, transparent);
-  color: var(--color-text);
-}
+::selection { background: var(--color-accent); color: var(--color-on-accent); }
 
 /* iOS AUTO-ZOOM ON FOCUS — the "it randomly zooms in and the frame is off,
    I have to restart the app" bug.
@@ -103,228 +157,375 @@ body {
   width: 100%;
   color: var(--color-text);
   font-family: var(--font-body);
-  background-color: var(--color-bg);
-  /* Subtle atmosphere so the flat dark surface has depth. */
-  background-image:
-    radial-gradient(
-      115% 75% at 50% -12%,
-      color-mix(in oklab, var(--color-teal) 12%, transparent),
-      transparent 60%
-    ),
-    radial-gradient(
-      90% 55% at 108% 3%,
-      color-mix(in oklab, var(--color-gold) 9%, transparent),
-      transparent 55%
-    );
-  background-attachment: fixed;
+  font-stretch: 92%;
+  font-weight: 500;
+  font-size: 17px;
+  line-height: 1.35;
   -webkit-font-smoothing: antialiased;
   -moz-osx-font-smoothing: grayscale;
   text-rendering: optimizeLegibility;
 }
-
-/* Film grain over everything — it's a movie app. Static texture, extremely
-   subtle, pointer-transparent; sits above the UI so it unifies all surfaces. */
-body::after {
-  content: "";
-  position: fixed;
-  inset: 0;
-  z-index: 60;
-  pointer-events: none;
-  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='160' height='160'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.8' numOctaves='2' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='160' height='160' filter='url(%23n)'/%3E%3C/svg%3E");
-  background-size: 160px 160px;
-  opacity: 0.04;
-  mix-blend-mode: soft-light;
+/* On a wide screen the column is a lit strip in a darker room. */
+@media (min-width: 560px) {
+  html { background-color: color-mix(in oklab, var(--color-surface) 88%, black); }
+  .mp-column { background-color: var(--color-bg); min-height: 100dvh; transition: background-color 420ms ease; }
 }
 
-/* Card surface: gradient fill, hairline border, inner top highlight ("glass
-   edge"), deep ambient shadow. Radius stays per-element via Tailwind. */
-.mp-card {
-  border: 1px solid color-mix(in oklab, var(--color-line) 55%, transparent);
-  background: linear-gradient(
-    180deg,
-    var(--color-surface),
-    color-mix(in oklab, var(--color-surface) 84%, var(--color-bg))
-  );
-  box-shadow:
-    inset 0 1px 0 rgba(255, 255, 255, 0.045),
-    0 24px 50px -30px rgba(0, 0, 0, 0.95);
+button:not(:disabled), a { -webkit-user-select: none; }
+button { cursor: pointer; }
+button:disabled { cursor: default; }
+:focus-visible { outline: 3px solid currentColor; outline-offset: -3px; }
+/* Focus we moved ourselves, to a heading or a sheet: heard, not drawn. */
+[tabindex='-1']:focus-visible { outline: none; }
+
+/* ---- Type: one family, three widths ----------------------------------------
+   Black and narrow says it; wide and medium explains it; a person's number is
+   medium and always sits beside their face. Never below 14px. In a layer, so a
+   utility beside one (font-bold, leading-none) still has the last word. */
+@layer components {
+  .t-film { font-size: 64px; line-height: .82; font-weight: 900; font-stretch: 75%; letter-spacing: -.03em; text-wrap: balance; }
+  .t-mash { font-weight: 900; font-stretch: 75%; letter-spacing: -.045em; line-height: .74; }
+  .t-h1 { font-size: 44px; line-height: .94; font-weight: 900; font-stretch: 75%; letter-spacing: -.022em; text-wrap: balance; }
+  .t-h2 { font-size: 30px; line-height: 1; font-weight: 900; font-stretch: 75%; letter-spacing: -.016em; text-wrap: balance; }
+  .t-h3 { font-size: 22px; line-height: 1.08; font-weight: 800; font-stretch: 80%; letter-spacing: -.008em; }
+  .t-row { font-size: 18px; line-height: 1.2; font-weight: 700; font-stretch: 84%; }
+  .t-body { font-size: 17px; line-height: 1.35; font-weight: 500; font-stretch: 92%; }
+  .t-small { font-size: 15px; line-height: 1.3; font-weight: 550; font-stretch: 88%; }
+  .t-num { font-weight: 500; font-stretch: 80%; letter-spacing: -.02em; line-height: 1; }
 }
 
-/* Custom range slider. Per-instance vars set inline from React:
-   --thumb (colour from the score ramp) and --fill (0..100, unitless). */
-.mp-slider {
-  -webkit-appearance: none;
-  appearance: none;
+/* ---- Bands -----------------------------------------------------------------
+   The app is built from full-width bands of one colour laid edge to edge.
+   Screens pad their column by 20px; `bleed` takes a band back to the edges. */
+.bleed { margin-inline: -20px; padding-inline: 20px; }
+.bleed-x { margin-inline: -20px; }
+
+.mp-btn {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
   width: 100%;
-  height: 44px; /* Touch target is larger than the visible 6px track. */
-  background: transparent;
-  cursor: pointer;
+  min-height: 60px;
+  padding: 10px 20px;
+  background: var(--color-accent);
+  color: var(--color-on-accent);
+  font-size: 23px;
+  line-height: 1.05;
+  font-weight: 800;
+  font-stretch: 80%;
+  letter-spacing: -.01em;
+  text-align: left;
+  transition: background-color 200ms, color 200ms, filter 160ms;
 }
-.mp-slider:disabled {
-  cursor: not-allowed;
-  opacity: 0.45;
+.mp-btn:not(:disabled):active { filter: brightness(1.12) saturate(1.05); }
+.mp-btn[data-tone='quiet'] { background: var(--color-surface); color: var(--color-text); }
+.mp-btn[data-tone='danger'] { background: var(--ink); color: var(--light); }
+/* After the tones: a button you cannot press never looks like one you can. */
+.mp-btn:disabled { background: var(--color-surface-2); color: var(--color-muted); }
+.mp-btn[data-tone='quiet']:disabled { background: var(--color-surface); }
+.mp-btn[data-size='sm'] { width: auto; min-height: 48px; padding: 8px 16px; font-size: 18px; font-weight: 750; font-stretch: 84%; }
+.mp-btn .mp-arrow { flex: none; width: 26px; height: 19px; transition: transform 250ms var(--mp-ease); }
+@media (hover: hover) {
+  .mp-btn:not(:disabled):hover .mp-arrow, .mp-act:not(:disabled):hover .mp-arrow { transform: translateX(4px); }
 }
-.mp-slider:focus-visible {
+
+/* The band that locks a card: under your thumb the whole time. */
+.mp-lock {
+  position: sticky;
+  bottom: 0;
+  z-index: 10;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  width: calc(100% + 40px);
+  margin: 2px -20px 0;
+  min-height: calc(68px + env(safe-area-inset-bottom));
+  padding: 10px 20px calc(10px + env(safe-area-inset-bottom));
+  background: var(--color-surface-2);
+  color: var(--color-text);
+  font-size: 27px;
+  line-height: 1;
+  font-weight: 800;
+  font-stretch: 80%;
+  letter-spacing: -.01em;
+  text-align: left;
+  transition: background-color 350ms, color 350ms;
+}
+.mp-lock[data-ready] { background: var(--color-accent); color: var(--color-on-accent); }
+.mp-lock:not(:disabled):active { filter: brightness(1.1); }
+
+/* The last band on a page: it stands on the bottom of the screen. */
+.mp-last .mp-btn { min-height: calc(76px + env(safe-area-inset-bottom)); padding-bottom: calc(10px + env(safe-area-inset-bottom)); font-size: 28px; }
+
+/* A quiet action: a line of words and a mark, the width of the page. */
+.mp-act {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  width: 100%;
+  min-height: 56px;
+  padding: 8px 0;
+  text-align: left;
+  font-size: 19px;
+  line-height: 1.15;
+  font-weight: 700;
+  font-stretch: 84%;
+}
+.mp-act:disabled { color: var(--color-muted); }
+.mp-act > svg { flex: none; }
+
+/* A tappable row in a list. The press is the only feedback a finger gets, so
+   it is a real change of ground (hover never fires on iOS). */
+.mp-row { transition: background-color 140ms; }
+.mp-row:not(:disabled):active { background-color: var(--color-surface); }
+
+/* A choice among a few. */
+.mp-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 44px;
+  padding: 6px 14px;
+  background: var(--color-surface);
+  color: var(--color-text);
+  font-size: 16px;
+  line-height: 1.15;
+  font-weight: 650;
+  font-stretch: 88%;
+  text-align: left;
+  transition: background-color 160ms, color 160ms;
+}
+.mp-chip:not(:disabled):active { background: var(--color-surface-2); }
+.mp-chip[aria-pressed='true'], .mp-chip[aria-selected='true'], .mp-chip[aria-checked='true'], .mp-chip[data-on='true'] {
+  background: var(--color-accent);
+  color: var(--color-on-accent);
+}
+.mp-chip:disabled { opacity: .55; }
+
+.mp-field {
+  display: block;
+  width: 100%;
+  min-height: 52px;
+  padding: 13px 16px;
+  background: var(--color-surface);
+  color: var(--color-text);
+  font-size: 17px;
+  line-height: 1.35;
+  font-weight: 500;
   outline: none;
 }
-.mp-slider::-webkit-slider-runnable-track {
-  height: 6px;
-  border-radius: 999px;
-  background: linear-gradient(
-    to right,
-    var(--thumb) calc(var(--fill) * 1%),
-    var(--color-surface-2) calc(var(--fill) * 1%)
-  );
-}
-.mp-slider::-webkit-slider-thumb {
-  -webkit-appearance: none;
-  appearance: none;
-  margin-top: -7px; /* centre a 20px thumb on the 6px track */
-  height: 20px;
-  width: 20px;
-  border-radius: 999px;
-  background: var(--thumb);
-  border: 3px solid var(--color-surface);
-  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.5);
-}
-.mp-slider:focus-visible::-webkit-slider-thumb {
-  box-shadow: 0 0 0 4px color-mix(in oklab, var(--thumb) 35%, transparent);
-}
-.mp-slider::-moz-range-track {
-  height: 6px;
-  border-radius: 999px;
-  background: var(--color-surface-2);
-}
-.mp-slider::-moz-range-progress {
-  height: 6px;
-  border-radius: 999px;
-  background: var(--thumb);
-}
-.mp-slider::-moz-range-thumb {
-  height: 20px;
-  width: 20px;
-  border-radius: 999px;
-  background: var(--thumb);
-  border: 3px solid var(--color-surface);
-  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.5);
-}
-.mp-slider:focus-visible::-moz-range-thumb {
-  box-shadow: 0 0 0 4px color-mix(in oklab, var(--thumb) 35%, transparent);
-}
+/* The one thing a page asks for: as wide as the page, in the size of an answer.
+   Marked important because fields are held to 16px on touch screens (above),
+   which is a floor for iOS and not a wish. */
+.mp-field[data-size='lg'] { min-height: 76px; padding: 18px 20px; font-size: 28px !important; line-height: 1.2; font-weight: 750; font-stretch: 82%; letter-spacing: -.01em; }
+.mp-field::placeholder { color: var(--color-muted); opacity: 1; }
+.mp-field:focus { box-shadow: inset 0 0 0 3px var(--color-text); }
+.mp-field:disabled { color: var(--color-muted); -webkit-text-fill-color: currentColor; opacity: 1; }
 
-/* Poster-card grain (denser than the global pass, clipped to the poster). */
-.mp-poster-grain {
-  position: absolute;
-  inset: 0;
-  border-radius: inherit;
-  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='120' height='120'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.9' numOctaves='2' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='120' height='120' filter='url(%23n)'/%3E%3C/svg%3E");
-  background-size: 120px 120px;
-  opacity: 0.18;
-  mix-blend-mode: soft-light;
-  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.14);
-}
+/* On or off, where the row beside it says of what. */
+.mp-switch { position: relative; flex: none; width: 58px; height: 34px; background: var(--color-surface-2); transition: background-color 180ms; }
+.mp-switch::before { content: ''; position: absolute; inset: -5px; }
+.mp-switch::after { content: ''; position: absolute; top: 4px; left: 4px; width: 26px; height: 26px; background: var(--color-text); transition: transform 200ms var(--mp-ease), background-color 180ms; }
+.mp-switch[aria-checked='true'] { background: var(--color-accent); }
+.mp-switch[aria-checked='true']::after { transform: translateX(24px); background: var(--color-on-accent); }
+.mp-switch:disabled { opacity: .55; }
 
-/* Numeric readouts sit still when they animate/update. */
-.tabular {
-  font-variant-numeric: tabular-nums;
-}
+/* Trouble is ink on any film, so it never depends on the poster being kind. */
+.mp-problem { display: flex; gap: 12px; padding: 12px 16px; background: var(--ink); color: var(--light); font-size: 16px; line-height: 1.3; font-weight: 600; font-stretch: 90%; }
+.mp-problem::before { content: '!'; flex: none; font-size: 26px; line-height: .9; font-weight: 900; font-stretch: 75%; }
 
-/* Interaction rhythm: fast controls; the Reveal earns the longer beat. */
-:root { --mp-ease: cubic-bezier(.22, 1, .36, 1); }
-button:not(:disabled), a { -webkit-user-select: none; }
-button:focus-visible, a:focus-visible, summary:focus-visible {
-  outline: 2px solid var(--color-teal);
-  outline-offset: 4px;
+/* An icon with no words still needs a full thumb's worth of target. The
+   negative margin keeps the glyph, not the box, on the page's left edge. */
+.mp-icon-btn { display: inline-grid; place-items: center; flex: none; width: 44px; height: 44px; margin-left: -12px; color: inherit; }
+.mp-icon-btn:not(:disabled):active { opacity: .6; }
+
+/* ---- Tab bar ---- */
+.mp-tabs {
+  position: fixed;
+  inset: auto 0 0;
+  z-index: 20;
+  margin: 0 auto;
+  max-width: 480px;
+  display: flex;
+  justify-content: space-between;
+  padding: 0 6px env(safe-area-inset-bottom);
+  background: var(--color-surface);
+  transition: background-color 420ms ease;
 }
-.mp-field:focus { box-shadow: 0 0 0 3px color-mix(in oklab, var(--color-teal) 12%, transparent); }
-.mp-cta {
+.mp-tab { display: grid; flex: 1 1 auto; min-width: 44px; height: 60px; place-items: center; padding: 0 4px; font-size: 16px; line-height: 1; font-weight: 500; font-stretch: 88%; color: var(--color-muted); white-space: nowrap; }
+/* the bold copy holds the width, so choosing a tab never nudges the others */
+.mp-tab > span { grid-area: 1 / 1; }
+.mp-tab > .mp-tab-bold { visibility: hidden; font-weight: 850; }
+.mp-tab[aria-current='page'] { color: var(--color-text); font-weight: 850; }
+.mp-tab:active { color: var(--color-text); }
+
+/* Behind the phone's own clock: its words are light, so once a page has
+   scrolled, or the lights are up, they stand on the dim. */
+.mp-status { position: fixed; inset: 0 0 auto; z-index: 15; margin: 0 auto; max-width: 480px; height: env(safe-area-inset-top); background: var(--dim); opacity: 0; pointer-events: none; transition: opacity 160ms, background-color 420ms; }
+.mp-status[data-scrolled], .mp-up .mp-status { opacity: 1; }
+
+/* On a lit page a face can sit on its own colour, so it wears a line of ink. */
+.mp-up .mp-face { box-shadow: 0 0 0 1.5px var(--ink); }
+.mp-up .mp-down .mp-face { box-shadow: none; }
+
+/* ---- Posters ---- */
+.mp-poster { position: relative; display: block; overflow: hidden; background: var(--color-surface); }
+.mp-poster > img { display: block; width: 100%; height: 100%; object-fit: cover; transition: transform 350ms var(--mp-ease); }
+.mp-poster-button:not(:disabled):active .mp-poster > img { transform: scale(1.04); }
+@media (hover: hover) { .mp-poster-button:not(:disabled):hover .mp-poster > img { transform: scale(1.03); } }
+
+/* A film's still, printed in the page's own colour: the lights are down. */
+.mp-still { position: relative; overflow: hidden; background: var(--dim); isolation: isolate; }
+.mp-still > img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
+.mp-still[data-lights='down'] > img { mix-blend-mode: multiply; filter: grayscale(1) brightness(2) contrast(1.1); }
+
+/* ---- One score row (components/ScoreRows.tsx) ------------------------------
+   The whole row is the control: a band of light, as long as the number. */
+.mp-score-row { position: relative; }
+.mp-score-track {
   position: relative;
+  height: 56px;
   overflow: hidden;
-  isolation: isolate;
-  min-height: 44px;
-  transition: transform 180ms var(--mp-ease), filter 180ms, box-shadow 180ms;
+  cursor: ew-resize;
+  /* up and down is the page's; side to side is the score's */
+  touch-action: pan-y;
+  -webkit-user-select: none;
+  user-select: none;
+  transition: height 280ms var(--mp-ease);
 }
-.mp-cta::after {
-  content: '';
-  position: absolute;
-  inset: 0;
-  pointer-events: none;
-  background: linear-gradient(110deg, transparent 30%, color-mix(in oklab, var(--color-text) 24%, transparent) 48%, transparent 65%);
-  transform: translateX(-120%);
+.mp-score-row + .mp-score-row { margin-top: 2px; }
+.mp-score-track:not([data-scored]) { height: 70px; }
+.mp-score-row[data-on] .mp-score-track { height: 124px; background: var(--color-surface); }
+.mp-score-track[data-disabled] { cursor: default; }
+.mp-score-track:has(.mp-score-input:focus-visible) { box-shadow: inset 0 0 0 3px var(--color-text); }
+/* The control for keyboards and screen readers; pointers use the track. */
+.mp-score-input { position: absolute; inset: 0; width: 100%; height: 100%; margin: 0; opacity: 0; pointer-events: none; }
+/* The words twice: light on the band, ink on the light, the lit copy clipped
+   where the number stops. */
+.mp-score-layer { position: absolute; inset: 0; pointer-events: none; }
+.mp-score-lit {
+  background: var(--color-surface-2);
+  clip-path: inset(0 calc(100% - var(--v) * 10%) 0 0);
+  transition: clip-path 160ms var(--mp-ease), background-color 200ms, color 200ms;
 }
-.mp-cta:focus-visible::after { animation: mp-button-sweep 650ms var(--mp-ease); }
-@media (hover: hover) {
-  .mp-cta:not(:disabled):hover { transform: translateY(-2px); filter: brightness(1.055); }
-  .mp-cta:not(:disabled):hover::after { animation: mp-button-sweep 650ms var(--mp-ease); }
-  .mp-poster-button:not(:disabled):hover .mp-poster-art { transform: translateY(-3px); box-shadow: 0 10px 24px -12px var(--color-bg); border-color: var(--color-muted); }
-  .mp-poster-button:not(:disabled):hover .mp-poster-title { color: var(--color-teal); }
-}
-.mp-poster-art { transition: transform 220ms var(--mp-ease), box-shadow 220ms, border-color 220ms; }
-.mp-poster-button:not(:disabled):active .mp-poster-art { transform: scale(.965); }
-.mp-poster-button:focus-visible { border-radius: 12px; }
-.mp-poster-button:focus-visible .mp-poster-title { color: var(--color-teal); }
-.mp-poster-title { transition: color 180ms; }
-.mp-cta:not(:disabled):active { transform: translateY(1px) scale(.98); filter: brightness(.96); }
-.mp-slider::-webkit-slider-thumb { transition: transform 150ms var(--mp-ease), box-shadow 150ms; }
-.mp-slider::-moz-range-thumb { transition: transform 150ms var(--mp-ease), box-shadow 150ms; }
-.mp-slider:not(:disabled):active::-webkit-slider-thumb { transform: scale(1.2); box-shadow: 0 0 0 6px color-mix(in oklab, var(--thumb) 15%, transparent); }
-.mp-slider:not(:disabled):active::-moz-range-thumb { transform: scale(1.2); box-shadow: 0 0 0 6px color-mix(in oklab, var(--thumb) 15%, transparent); }
-.mp-score-feedback { animation: mp-score-feedback 180ms var(--mp-ease); }
-.mp-nav-marker {
-  position: absolute; top: 8px; bottom: 8px; left: 8px;
-  width: calc((100% - 16px) / 5); border-radius: 20px;
-  background: color-mix(in oklab, var(--nav-tone) 12%, transparent);
-  box-shadow: inset 0 0 0 1px color-mix(in oklab, var(--nav-tone) 28%, transparent);
-  transition: transform 240ms var(--mp-ease), background-color 200ms, box-shadow 200ms;
-  pointer-events: none;
-}
-.mp-nav-item svg { transition: transform 180ms var(--mp-ease); }
-.mp-nav-item:active svg { transform: scale(.85); }
-.mp-nav-item[aria-current='page'] svg { animation: mp-nav-select 220ms var(--mp-ease); }
-.mp-view-enter { animation: mp-fade 180ms ease-out; }
+.mp-score-row[data-on] .mp-score-lit { background: var(--color-accent); color: var(--color-on-accent); }
+.mp-score-label { position: absolute; left: 20px; top: 50%; transform: translateY(-50%); font-size: 18px; line-height: 1; font-weight: 650; font-stretch: 90%; white-space: nowrap; }
+.mp-score-label small { margin-left: 5px; font-size: 15px; font-weight: 500; }
+.mp-score-track:not([data-scored]) .mp-score-label { top: 21px; }
+.mp-score-row[data-on] .mp-score-label { top: 21px; }
+.mp-score-num { position: absolute; top: 50%; width: 10%; text-align: center; transform: translateY(-50%); font-size: 31px; line-height: 1; font-weight: 600; font-stretch: 80%; letter-spacing: -.02em; left: calc(var(--v) * 10% - 10%); }
+.mp-score-row[data-short]:not([data-on]) .mp-score-num { left: max(calc(var(--v) * 10%), 54%); }
+.mp-score-row[data-on] .mp-score-num { top: 68px; left: min(calc(var(--v) * 10% - 10%), 87%); font-size: 50px; font-weight: 750; }
+.mp-score-row[data-exact='before'] .mp-score-num { left: calc(var(--v) * 10% - 21%); }
+.mp-score-row[data-exact='after'] .mp-score-num { left: 11%; }
+.mp-score-keys { position: absolute; inset: auto 0 9px; display: grid; grid-template-columns: repeat(10, 1fr); text-align: center; font-size: 19px; line-height: 1; font-weight: 600; font-stretch: 80%; }
+.mp-score-row[data-nudge] .mp-score-track { animation: mp-nudge 500ms; }
+@keyframes mp-nudge { 40% { background: var(--color-surface-2); } }
+/* The Yardstick: your own past films, standing at the numbers you gave them. */
+.mp-yard { position: absolute; top: 38px; width: 10%; height: 56px; padding: 0 1px; pointer-events: none; }
+.mp-yard > * { width: 100%; height: 100%; object-fit: cover; }
+.mp-yard-text { position: absolute; left: 20px; right: 20px; bottom: 9px; font-size: 16px; line-height: 1.1; font-weight: 600; font-stretch: 80%; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+
+/* ---- The Shape (components/RoundLines.tsx) ------------------------------- */
+.mp-shape-word { position: absolute; left: 20px; z-index: 1; font-size: 16px; line-height: 1.2; font-weight: 700; font-stretch: 88%; pointer-events: none; }
+.mp-shape-lines { overflow: visible; }
+.mp-shape-lines > * { fill: none; stroke: currentColor; stroke-width: 4.5; stroke-linecap: round; stroke-linejoin: round; transition: opacity 250ms, stroke-width 250ms; }
+.mp-shape-lines > [data-loud] { stroke-width: 9; }
+.mp-shape-lines > .mp-shape-wedge { fill: var(--dim); stroke: none; }
+.mp-shape-lines > [data-off] { opacity: .18; }
+.mp-shape-lines > .mp-shape-wedge[data-off] { opacity: 0; }
+/* Drawn left to right once it is on screen; the faces ride in step (JS). */
+.mp-shape-play { clip-path: inset(-20px 100% -20px -20px); }
+[data-seen] > .mp-shape-play { clip-path: none; animation: mp-shape-play 1600ms linear backwards; }
+.mp-shape-seat { opacity: 0; }
+[data-seen] .mp-shape-seat { opacity: 1; }
+@keyframes mp-shape-play { from { clip-path: inset(-20px 100% -20px -20px); } to { clip-path: inset(-20px 0 -20px -20px); } }
+
+/* ---- Plain range, for drawing the Shape without a pointer ---- */
+.mp-slider { -webkit-appearance: none; appearance: none; width: 100%; height: 44px; background: transparent; cursor: pointer; }
+.mp-slider:disabled { cursor: not-allowed; opacity: .45; }
+.mp-slider::-webkit-slider-runnable-track { height: 12px; background: linear-gradient(to right, var(--color-accent) calc(var(--fill) * 1%), var(--color-surface-2) calc(var(--fill) * 1%)); }
+.mp-slider::-webkit-slider-thumb { -webkit-appearance: none; appearance: none; margin-top: -10px; height: 32px; width: 14px; background: var(--color-text); }
+.mp-slider::-moz-range-track { height: 12px; background: var(--color-surface-2); }
+.mp-slider::-moz-range-progress { height: 12px; background: var(--color-accent); }
+.mp-slider::-moz-range-thumb { height: 32px; width: 14px; border: 0; border-radius: 0; background: var(--color-text); }
+
+/* ---- Your scale: films standing on the numbers you gave them (FilmScale.tsx) */
+.mp-scale { display: grid; grid-template-columns: repeat(10, 1fr); }
+.mp-scale > button { display: flex; flex-direction: column; justify-content: flex-end; min-width: 0; }
+/* The newest film is whole and in front; each older one shows its top edge. */
+.mp-scale-pile { display: flex; flex-direction: column-reverse; padding-inline: 1px; transition: opacity 200ms; animation: mp-pile 520ms var(--mp-ease) backwards; }
+.mp-scale-pile > .mp-poster { width: 100%; aspect-ratio: 2 / 3; flex: none; border-top: 2px solid var(--color-bg); }
+.mp-scale-pile > .mp-poster:not(:first-child) { margin-bottom: calc(-150% * (1 - var(--step))); }
+.mp-scale > [data-off] .mp-scale-pile { opacity: .25; }
+.mp-scale-num { display: grid; place-items: center; height: 44px; background: var(--color-surface); font-size: 20px; line-height: 1; font-weight: 600; font-stretch: 80%; transition: background-color 160ms, color 160ms; }
+.mp-scale > :disabled .mp-scale-num { color: color-mix(in oklab, var(--color-muted) 55%, var(--color-surface)); }
+.mp-scale > [aria-pressed='true'] .mp-scale-num { background: var(--color-accent); color: var(--color-on-accent); font-weight: 750; }
+@keyframes mp-pile { from { clip-path: inset(100% 0 0 0); transform: translateY(18px); } to { clip-path: inset(0 0 0 0); transform: none; } }
+
+/* ---- Weights: a band as long as what it counts (WeightBands.tsx) ---- */
+.mp-weight { position: relative; height: 56px; overflow: hidden; background: var(--color-surface); cursor: ew-resize; touch-action: pan-y; -webkit-user-select: none; user-select: none; }
+.mp-weight[data-still] { height: 44px; background: none; cursor: default; touch-action: auto; -webkit-user-select: auto; user-select: auto; }
+.mp-weight:has(.mp-score-input:focus-visible) { box-shadow: inset 0 0 0 3px var(--color-text); }
+.mp-weight:has(.mp-score-input:disabled) { cursor: default; }
+.mp-weight-num { position: absolute; right: 20px; top: 50%; transform: translateY(-50%); font-size: 24px; line-height: 1; font-weight: 600; font-stretch: 80%; letter-spacing: -.01em; }
+.mp-weight-num small { margin-right: 12px; font-size: 16px; font-weight: 500; letter-spacing: 0; }
+.mp-weight-lit { background: var(--color-surface-2); clip-path: inset(0 calc(100% - var(--w) * 1%) 0 0); transition: clip-path 160ms var(--mp-ease), background-color 200ms, color 200ms; }
+.mp-weight[data-on] .mp-weight-lit { background: var(--color-accent); color: var(--color-on-accent); }
+
+/* ---- The tour: one thing stays lit (FirstRunTour.tsx) ---- */
+.mp-spot { outline: 3px solid var(--light); outline-offset: -3px; box-shadow: 0 0 0 9999px rgb(0 25 28 / .84); }
+
+/* ---- Sheets ---- */
 .mp-sheet {
   position: fixed; inset: auto 0 0; margin: 0 auto;
   width: 100%; max-width: 480px; max-height: 90dvh;
-  padding: 12px 20px max(24px, env(safe-area-inset-bottom));
-  border-radius: 28px 28px 0 0; color: var(--color-text);
+  padding: 20px 20px max(20px, env(safe-area-inset-bottom));
+  background: var(--color-bg); color: var(--color-text);
   overflow-y: auto; overscroll-behavior: contain;
   animation: mp-sheet-enter 260ms var(--mp-ease) backwards;
 }
-.mp-sheet::backdrop { background: color-mix(in oklab, var(--color-bg) 76%, transparent); animation: mp-backdrop 200ms ease-out; }
+.mp-sheet::backdrop { background: rgb(0 25 28 / .72); animation: mp-backdrop 200ms ease-out; }
 .mp-sheet-closing { pointer-events: none; animation: mp-sheet-exit 180ms ease-in forwards; }
 .mp-sheet-closing::backdrop { animation: mp-backdrop 180ms ease-in reverse forwards; }
 .mp-sheet [aria-label='Close'] { width: 44px; height: 44px; }
-.mp-success-mark { animation: mp-confirm 300ms var(--mp-ease) backwards; box-shadow: 0 0 24px -8px color-mix(in oklab, var(--color-teal) 40%, transparent); }
-.mp-save-confirm { animation: mp-save-confirm 360ms var(--mp-ease); }
+
+/* ---- Mixed tones ------------------------------------------------------------
+   Written inside @supports by hand. Left to itself Tailwind falls back to a
+   mix's FIRST colour, so on iOS 15 to 16.1 these bands came out in full
+   accent under light words, which cannot be read. Each has a plain tone above
+   for those phones, and gets the mix here. */
+@supports (color: color-mix(in oklab, red, red)) {
+  .mp-lock:not([data-ready]) { background: color-mix(in oklab, var(--color-accent) 20%, var(--color-surface-2)); }
+  .mp-score-row:not([data-on]) .mp-score-lit { background: color-mix(in oklab, var(--color-accent) calc(4% + var(--v) * 1.5%), var(--color-surface-2)); }
+  .mp-spot { box-shadow: 0 0 0 9999px color-mix(in oklab, var(--ink) 84%, transparent); }
+  .mp-sheet::backdrop { background: color-mix(in oklab, var(--ink, #0a1214) 72%, transparent); }
+}
+
+/* ---- Moments ---- */
+.mp-view-enter { animation: mp-fade 180ms ease-out; }
+.mp-success-mark { animation: mp-confirm 300ms var(--mp-ease) backwards; }
+.mp-save-confirm { animation: mp-confirm 300ms var(--mp-ease); }
 .mp-check-draw { stroke-dasharray: 1; stroke-dashoffset: 0; animation: mp-check 360ms var(--mp-ease) backwards; }
-.mp-skeleton { position: relative; overflow: hidden; background: var(--color-surface-2); }
-.mp-skeleton::after { content: ''; position: absolute; inset: 0; background: linear-gradient(100deg, transparent, color-mix(in oklab, var(--color-muted) 12%, transparent), transparent); animation: mp-button-sweep 1400ms ease-in-out infinite; }
-.mp-mix-segment { background: var(--color-gold); opacity: var(--mix-opacity); min-width: 2px; }
-.mp-reveal-spark { position: absolute; left: 50%; top: 50%; width: 4px; height: 9px; border-radius: 2px; background: var(--spark); opacity: 0; animation: mp-spark 850ms var(--mp-ease) var(--delay) both; }
-.mp-reveal-stage { position: relative; }
-.mp-reveal-stage::before { content: ''; position: absolute; inset: 0; border-radius: inherit; pointer-events: none; box-shadow: inset 0 0 45px -20px var(--color-teal); opacity: 0; animation: mp-reveal-light 900ms ease-out; }
-@keyframes mp-button-sweep { from { transform: translateX(-120%); } to { transform: translateX(120%); } }
+.mp-skeleton { position: relative; overflow: hidden; background: var(--color-surface); }
+.mp-skeleton::after { content: ''; position: absolute; inset: 0; background: linear-gradient(100deg, transparent, var(--color-surface-2), transparent); animation: mp-sweep 1400ms ease-in-out infinite; }
+/* Lights up: the Reveal, the first time you see it. */
+.mp-lights-up { animation: mp-lights-up 1000ms cubic-bezier(.3, 0, .1, 1) backwards; }
+.mp-lights-still { animation: mp-lights-still 1000ms cubic-bezier(.3, 0, .1, 1) backwards; }
+.mp-land { animation: mp-land 700ms cubic-bezier(.16, 1, .3, 1) backwards; }
+@keyframes mp-lights-up { 0%, 18% { background-color: var(--dim); color: var(--light); } }
+@keyframes mp-lights-still { 0%, 18% { filter: grayscale(1) brightness(.45); } }
+@keyframes mp-land { from { opacity: 0; transform: translateY(28px); } }
+@keyframes mp-sweep { from { transform: translateX(-120%); } to { transform: translateX(120%); } }
 @keyframes mp-fade { from { opacity: .25; } to { opacity: 1; } }
 @keyframes mp-backdrop { from { opacity: 0; } to { opacity: 1; } }
-@keyframes mp-save-confirm { 40% { box-shadow: 0 0 0 4px color-mix(in oklab, var(--color-teal) 15%, transparent); } }
-@keyframes mp-score-feedback { from { transform: translateY(3px) scale(.95); } to { transform: none; } }
-@keyframes mp-nav-select { from { transform: translateY(3px) scale(.92); } to { transform: none; } }
-@keyframes mp-sheet-enter { from { transform: translateY(32px); opacity: 0; } to { transform: none; opacity: 1; } }
+@keyframes mp-sheet-enter { from { transform: translateY(40px); opacity: 0; } to { transform: none; opacity: 1; } }
 @keyframes mp-sheet-exit { to { transform: translateY(24px); opacity: 0; } }
 @keyframes mp-confirm { from { transform: scale(.8); } to { transform: none; } }
 @keyframes mp-check { from { stroke-dashoffset: 1; } to { stroke-dashoffset: 0; } }
-@keyframes mp-spark { 0% { transform: rotate(var(--angle)) translateY(-30px) scale(.5); opacity: 0; } 15% { opacity: .85; } 100% { transform: rotate(var(--angle)) translateY(calc(-1 * var(--distance))) rotate(55deg) scale(.4); opacity: 0; } }
-@keyframes mp-reveal-light { 20% { opacity: .7; } to { opacity: 0; } }
-@media (prefers-reduced-motion: reduce) {
-  .mp-reveal-burst, .mp-reveal-stage::before, .mp-skeleton::after, .mp-cta::after { display: none; }
-  .mp-sheet, .mp-sheet-closing, .mp-success-mark, .mp-score-feedback, .mp-save-confirm, .mp-nav-item svg { animation: none; }
-  .mp-sheet-closing { opacity: 1; }
-  .mp-cta:not(:disabled):hover, .mp-cta:not(:disabled):active,
-  .mp-poster-button:not(:disabled):hover .mp-poster-art, .mp-poster-button:not(:disabled):active .mp-poster-art { transform: none; }
-  .mp-nav-item:active svg { transform: none; }
-  .mp-slider:not(:disabled):active::-webkit-slider-thumb { transform: none; }
-  .mp-slider:not(:disabled):active::-moz-range-thumb { transform: none; }
-}
 
 /* Staggered entrance — neutralised for reduced-motion by the guard below. */
 @keyframes mp-rise {
@@ -348,19 +549,9 @@ button:focus-visible, a:focus-visible, summary:focus-visible {
   animation: mp-rise 280ms var(--mp-ease) backwards;
 }
 
-/* First-run tour: the highlighted tab breathes a gold ring. */
-@keyframes mp-tour-pulse {
-  0%,
-  100% {
-    box-shadow: 0 0 0 0 rgba(231, 178, 78, 0.55);
-  }
-  50% {
-    box-shadow: 0 0 0 7px rgba(231, 178, 78, 0);
-  }
-}
-.mp-tour-pulse {
-  animation: mp-tour-pulse 1.6s ease-out infinite;
-}
+/* First-run tour: the tab being shown. */
+@keyframes mp-tour-pulse { 50% { background-color: var(--color-surface-2); } }
+.mp-tour-pulse { animation: mp-tour-pulse 1.6s ease-in-out infinite; }
 
 /* Locked requirement: honor reduced-motion everywhere.
    animation-DELAY is killed too, and that line is load-bearing: the entrance

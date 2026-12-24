@@ -1,66 +1,84 @@
 import { useEffect, useState } from 'react'
 import {
+  blockUserRpc,
   fetchFollowState,
   fetchFollowingFeed,
+  fetchMyAvatarKey,
+  fetchMyBlocks,
+  fetchNightsWith,
   fetchPublicProfile,
   followUser,
+  unblockUser,
   unfollowUser,
 } from '../lib/api'
-import type { FeedRating, FollowState, PublicProfile } from '../lib/api'
+import type { FeedRating, FollowState, NightTogether, PublicProfile, ScoredTitle } from '../lib/api'
 import { colorForUser } from '../lib/palette'
 import type { OpenTitle } from '../lib/urlState'
 import { Avatar } from '../components/avatars'
-import { FeedList } from '../components/FollowingFeed'
-import { GroupMark } from '../components/ui'
+import { BlockThem } from '../components/BlockThem'
+import { FilmScale } from '../components/FilmScale'
+import { FitTitle } from '../components/FitTitle'
+import { LoadingCards } from '../components/Moments'
 import { PlaylistCard } from '../components/PlaylistCard'
+import { YouTwo } from '../components/YouTwo'
+import { BackButton, CheckIcon, CtaButton, GroupMark, Problem, SectionTitle } from '../components/ui'
+
+/** As far back as the feed goes in one read. */
+const RATINGS = 100
 
 interface PublicProfileScreenProps {
   /** The person being viewed. */
   userId: string
-  /**
-   * The signed-in viewer, or null when nobody is signed in. Following takes
-   * an account and someone else to follow, so your own profile and a
-   * signed-out visit get no Follow block and make no follow request. Left
-   * out, the viewer is unknown and the block shows as it always has.
-   */
-  viewerId?: string | null
+  viewerId: string
+  viewerName: string
   onOpenPlaylist: (playlistId: string) => void
   /** Open a title from their shared ratings. */
   onOpenTitle: OpenTitle
+  onOpenNight: (groupId: string, sessionId: string) => void
   onBack: () => void
 }
 
-// Someone else's PUBLIC profile: their name, the groups they chose to show,
-// and their public playlists. Their ratings appear only to people who follow
-// them, and only if they chose to share them (20261002140000). Everything else
-// stays private by design.
-export function PublicProfileScreen({ userId, viewerId, onOpenPlaylist, onOpenTitle, onBack }: PublicProfileScreenProps) {
+const toScored = (ratings: FeedRating[]): ScoredTitle[] =>
+  ratings.flatMap(({ titleName: name, ratedAt: at, score, ...r }) => (score === null ? [] : [{ ...r, name, at, score }]))
+
+/**
+ * Someone else: how close the two of you are, over the nights you both scored,
+ * then only what they chose to show. Their solo ratings appear to people who
+ * follow them, and only if they share them (20261002140000).
+ */
+export function PublicProfileScreen({ userId, viewerId, viewerName, onOpenPlaylist, onOpenTitle, onOpenNight, onBack }: PublicProfileScreenProps) {
   const [profile, setProfile] = useState<PublicProfile | null | undefined>(undefined)
-  const [error, setError] = useState<string | null>(null)
+  const [profileFailed, setProfileFailed] = useState(false)
+  const [profileTry, setProfileTry] = useState(0)
   const [follow, setFollow] = useState<FollowState | null>(null)
   // A follow state that failed to load is not "nothing to show": it gets a
-  // retry where the block would have been.
+  // retry where the button would have been.
   const [followFailed, setFollowFailed] = useState(false)
   /** Bumped by "Try again" to re-read the follow state. */
   const [followTry, setFollowTry] = useState(0)
-  const [ratings, setRatings] = useState<FeedRating[]>([])
+  const [ratings, setRatings] = useState<ScoredTitle[]>([])
   const [followBusy, setFollowBusy] = useState(false)
-  const canFollow = viewerId === undefined || (viewerId !== null && viewerId !== userId)
+  const [error, setError] = useState(false)
+  const [nights, setNights] = useState<NightTogether[]>([])
+  const [nightsFailed, setNightsFailed] = useState(false)
+  const [nightsTry, setNightsTry] = useState(0)
+  const [myAvatar, setMyAvatar] = useState<string | null>(null)
+  /** Null until it is known: the page never offers a block you already made. */
+  const [blocked, setBlocked] = useState<boolean | null>(null)
+  // Following takes someone else to follow: your own page has no such part.
+  const canFollow = viewerId !== userId
 
   useEffect(() => {
     let cancelled = false
     setProfile(undefined)
+    setProfileFailed(false)
     fetchPublicProfile(userId)
       .then((p) => !cancelled && setProfile(p))
-      .catch((err) => {
-        if (cancelled) return
-        setProfile(null)
-        setError(err instanceof Error ? err.message : 'Could not load this profile')
-      })
+      .catch(() => !cancelled && setProfileFailed(true))
     return () => {
       cancelled = true
     }
-  }, [userId])
+  }, [userId, profileTry])
 
   // Its own effect, so "Try again" re-reads the follow state without
   // reloading the profile above it.
@@ -75,8 +93,8 @@ export function PublicProfileScreen({ userId, viewerId, onOpenPlaylist, onOpenTi
         if (cancelled) return
         setFollow(s)
         if (s.following && s.sharesRatings) {
-          void fetchFollowingFeed(20, userId)
-            .then((r) => !cancelled && setRatings(r))
+          void fetchFollowingFeed(RATINGS, userId)
+            .then((r) => !cancelled && setRatings(toScored(r)))
             .catch(() => {})
         }
       })
@@ -86,10 +104,46 @@ export function PublicProfileScreen({ userId, viewerId, onOpenPlaylist, onOpenTi
     }
   }, [userId, canFollow, followTry])
 
+  useEffect(() => {
+    let cancelled = false
+    setNights([])
+    setNightsFailed(false)
+    if (!canFollow) return
+    void fetchMyAvatarKey(viewerId)
+      .then((key) => !cancelled && setMyAvatar(key))
+      .catch(() => {})
+    fetchNightsWith(viewerId, userId)
+      .then((n) => !cancelled && setNights(n))
+      .catch(() => !cancelled && setNightsFailed(true))
+    return () => {
+      cancelled = true
+    }
+  }, [userId, viewerId, canFollow, nightsTry])
+
+  useEffect(() => {
+    let cancelled = false
+    setBlocked(null)
+    if (!canFollow) return
+    fetchMyBlocks()
+      .then((list) => !cancelled && setBlocked(list.some((b) => b.userId === userId)))
+      // then only blocking is offered, and blocking twice does no harm
+      .catch(() => !cancelled && setBlocked(false))
+    return () => {
+      cancelled = true
+    }
+  }, [userId, canFollow])
+
+  async function changeBlock(block: boolean) {
+    await (block ? blockUserRpc(userId) : unblockUser(userId))
+    setBlocked(block)
+    // what a block hid, and whether you still follow, is the server's to say
+    if (!block) setFollowTry((n) => n + 1)
+  }
+
   async function toggleFollow() {
     if (!follow || followBusy) return
     setFollowBusy(true)
-    setError(null)
+    setError(false)
     try {
       if (follow.following) {
         await unfollowUser(userId)
@@ -98,159 +152,113 @@ export function PublicProfileScreen({ userId, viewerId, onOpenPlaylist, onOpenTi
       } else {
         await followUser(userId)
         setFollow({ ...follow, following: true })
-        if (follow.sharesRatings) setRatings(await fetchFollowingFeed(20, userId))
+        if (follow.sharesRatings) setRatings(toScored(await fetchFollowingFeed(RATINGS, userId)))
       }
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Could not update following')
+    } catch {
+      setError(true)
     } finally {
       setFollowBusy(false)
     }
   }
 
+  const name = profile?.displayName ?? ''
+  const quiet =
+    profile && profile.groups.length === 0 && profile.playlists.length === 0 && ratings.length === 0 && nights.length === 0 && !nightsFailed
   return (
-    <div className="px-5 pt-safe">
-      <header className="mp-rise mb-6">
-        <button
-          type="button"
-          onClick={onBack}
-          className="grid h-11 w-11 place-items-center rounded-full border border-line/60 text-text transition-colors hover:text-teal"
-          aria-label="Back"
-        >
-          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden>
-            <path d="m15 5-7 7 7 7" />
-          </svg>
-        </button>
+    <div className="px-5 pb-12">
+      <header className="pt-safe">
+        <BackButton onClick={onBack} />
       </header>
 
-      {profile === undefined && (
-        <p className="mp-rise py-10 text-center text-[13px] text-muted">Loading…</p>
-      )}
-      {profile === null && (
-        <p className="mp-rise py-10 text-center text-[13px] text-coral">
-          {error ?? 'No profile here.'}
-        </p>
-      )}
-
-      {profile && (
+      {profileFailed ? (
+        <Problem className="bleed-x mt-4" onRetry={() => setProfileTry((n) => n + 1)}>
+          This page could not load.
+        </Problem>
+      ) : profile === undefined ? (
+        <LoadingCards />
+      ) : profile === null ? (
         <>
-          {/* ---- identity ---- */}
-          <section className="mp-rise flex items-center gap-4">
-            <Avatar
-              avatarKey={profile.avatarKey}
-              displayName={profile.displayName}
-              color={colorForUser(userId)}
-              size={64}
-            />
-            <div className="min-w-0">
-              <h1 className="truncate font-display text-[26px] font-semibold leading-tight">
-                {profile.displayName}
-              </h1>
-              <p className="mt-0.5 font-mono text-[10px] uppercase tracking-[0.18em] text-muted">
-                {profile.groups.length} group{profile.groups.length === 1 ? '' : 's'} shown,{' '}
-                {profile.playlists.length} public playlist
-                {profile.playlists.length === 1 ? '' : 's'}
-              </p>
-            </div>
-          </section>
-
-          {/* ---- follow: shows only what they choose to share ---- */}
-          {canFollow && followFailed && (
-            <div role="alert" className="mp-rise mt-5 text-center text-[13px] leading-snug text-coral">
-              Could not load.
-              <button
-                type="button"
-                onClick={() => setFollowTry((n) => n + 1)}
-                className="min-h-11 px-3 underline"
-              >
-                Try again
-              </button>
-            </div>
-          )}
-          {canFollow && follow && (
-            <section className="mp-rise mt-5" style={{ animationDelay: '40ms' }}>
-              <button
-                type="button"
-                onClick={() => void toggleFollow()}
-                disabled={followBusy}
-                aria-pressed={follow.following}
-                className={`min-h-11 w-full rounded-full px-4 text-[14px] font-semibold transition-colors disabled:opacity-60 ${
-                  follow.following
-                    ? 'border border-teal/40 bg-teal/10 text-teal'
-                    : 'bg-teal text-bg'
-                }`}
-              >
-                {followBusy ? 'Saving…' : follow.following ? 'Following' : `Follow ${profile.displayName}`}
-              </button>
-              <p className="mt-2 px-1 text-center text-[12px] leading-snug text-muted">
-                {!follow.sharesRatings
-                  ? `${profile.displayName} keeps their ratings private. If they start sharing, followers see them here and on Home.`
-                  : follow.following
-                    ? `${profile.displayName} shares their ratings with followers.`
-                    : `Follow to see what ${profile.displayName} rates, here and on Home.`}
-              </p>
-              {error && <p role="alert" className="mt-1 text-center text-[12px] text-coral">{error}</p>}
-            </section>
-          )}
-
-          {/* ---- their shared ratings (followers only, and only if they share) ---- */}
-          {ratings.length > 0 && (
-            <section className="mp-rise mt-7" style={{ animationDelay: '60ms' }}>
-              <p className="mb-2.5 px-1 text-[11px] font-semibold uppercase tracking-[0.2em] text-muted">
-                Recent ratings
-              </p>
-              <FeedList items={ratings} onOpenTitle={onOpenTitle} showWho={false} />
-            </section>
-          )}
-
-          {/* ---- groups they chose to show ---- */}
-          <section className="mp-rise mt-7" style={{ animationDelay: '80ms' }}>
-            <p className="mb-2.5 px-1 text-[11px] font-semibold uppercase tracking-[0.2em] text-muted">
-              Groups
-            </p>
-            {profile.groups.length === 0 ? (
-              <p className="px-1 text-[13px] leading-snug text-muted">
-                No groups to show.
-              </p>
-            ) : (
-              <div className="flex flex-wrap gap-1.5">
-                {profile.groups.map((g) => (
-                  <span
-                    key={g.id}
-                    className="flex items-center gap-2 rounded-full border border-line bg-surface-2 py-1.5 pl-1.5 pr-3.5 text-[12px] font-semibold"
-                  >
-                    <GroupMark groupId={g.id} name={g.name} size={22} />
-                    {g.name}
-                  </span>
-                ))}
-              </div>
-            )}
-          </section>
-
-          {/* ---- public playlists ---- */}
-          <section className="mp-rise mt-7" style={{ animationDelay: '160ms' }}>
-            <p className="mb-2.5 px-1 text-[11px] font-semibold uppercase tracking-[0.2em] text-muted">
-              Playlists
-            </p>
-            {profile.playlists.length === 0 ? (
-              <p className="px-1 text-[13px] leading-snug text-muted">
-                No public playlists yet.
-              </p>
-            ) : (
-              <div className="mp-card divide-y divide-line/50 overflow-hidden rounded-[22px]">
-                {profile.playlists.map((p) => (
-                  <PlaylistCard
-                    key={p.id}
-                    name={p.name}
-                    itemCount={p.itemCount}
-                    posters={p.posters}
-                    description={p.description}
-                    onOpen={() => onOpenPlaylist(p.id)}
-                  />
-                ))}
-              </div>
-            )}
-          </section>
+          <h1 className="t-h1 mt-2">Nobody here.</h1>
+          <p className="t-body mt-2 text-muted">This account is gone.</p>
         </>
+      ) : (
+        <div className="mp-rise flex flex-col gap-12 pt-2">
+          <div>
+            <Avatar avatarKey={profile.avatarKey} displayName={name} color={colorForUser(userId)} size={136} />
+            <FitTitle maxSize={132} className="mt-4">
+              {name}
+            </FitTitle>
+            {!canFollow && <p className="t-body mt-5 text-muted">This is your page the way other people see it.</p>}
+            {canFollow && !blocked && followFailed && (
+              <Problem className="bleed-x mt-6" onRetry={() => setFollowTry((n) => n + 1)}>
+                Following could not load.
+              </Problem>
+            )}
+            {canFollow && !blocked && follow && (
+              <div className="mt-6">
+                <CtaButton bleed tone={follow.following ? 'quiet' : 'main'} disabled={followBusy} onClick={() => void toggleFollow()}>
+                  {followBusy ? 'One moment…' : follow.following ? 'Following' : `Follow ${name}`}
+                  {follow.following && !followBusy && <CheckIcon />}
+                </CtaButton>
+                {error && <Problem className="bleed-x mt-0.5">That did not go through. Try again.</Problem>}
+                <p className="t-body mt-3 text-muted">
+                  {!follow.sharesRatings
+                    ? `${name} keeps what they score alone private. If that changes, their followers see it here and on Home.`
+                    : follow.following
+                      ? `What ${name} scores alone shows up here and on Home.`
+                      : `Follow to see what ${name} scores alone, here and on Home.`}
+                </p>
+              </div>
+            )}
+          </div>
+
+          {nightsFailed && (
+            <Problem className="bleed-x" onRetry={() => setNightsTry((n) => n + 1)}>
+              Your nights together could not load.
+            </Problem>
+          )}
+          {nights.length > 0 && (
+            <YouTwo
+              nights={nights}
+              me={{ userId: viewerId, name: viewerName, avatarKey: myAvatar, color: colorForUser(viewerId) }}
+              them={{ userId, name, avatarKey: profile.avatarKey, color: colorForUser(userId) }}
+              onOpenNight={onOpenNight}
+            />
+          )}
+
+          {ratings.length > 0 && !blocked && <FilmScale films={ratings} who={name} onlyLatest={ratings.length >= RATINGS} onOpenTitle={onOpenTitle} />}
+
+          {profile.playlists.length > 0 && (
+            <section>
+              <SectionTitle>{name}'s lists</SectionTitle>
+              <ul className="bleed-x flex flex-col gap-0.5">
+                {profile.playlists.map((p) => (
+                  <li key={p.id}>
+                    <PlaylistCard name={p.name} itemCount={p.itemCount} posters={p.posters} description={p.description} onOpen={() => onOpenPlaylist(p.id)} />
+                  </li>
+                ))}
+              </ul>
+            </section>
+          )}
+
+          {profile.groups.length > 0 && (
+            <section>
+              <SectionTitle>{name}'s groups</SectionTitle>
+              <ul className="bleed-x flex flex-col gap-0.5">
+                {profile.groups.map((g) => (
+                  <li key={g.id} className="flex items-center gap-4 bg-surface pr-5">
+                    <GroupMark groupId={g.id} name={g.name} size={64} />
+                    <span className="t-row min-w-0 flex-1 break-words py-2">{g.name}</span>
+                  </li>
+                ))}
+              </ul>
+            </section>
+          )}
+
+          {quiet && <p className="t-body text-muted">{canFollow ? `${name} has not put any lists or groups on their page.` : 'No lists or groups show on it yet.'}</p>}
+
+          {canFollow && blocked !== null && <BlockThem name={name} blocked={blocked} onChange={changeBlock} />}
+        </div>
       )}
     </div>
   )

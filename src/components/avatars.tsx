@@ -3,8 +3,8 @@
 import type { ReactNode } from 'react'
 import { initialOf } from '../lib/palette'
 
-// The avatar catalog: twenty ORIGINAL movie-archetype portraits, flat and
-// two-tone like the app's poster-night palette. They evoke the classics
+// The avatar catalog: twenty ORIGINAL movie-archetype portraits, flat shapes on
+// a bright disc. They evoke the classics
 // (the vampire, the shark, the little green alien) without depicting any
 // copyrighted character — nothing here is from a film, everything here is
 // from the movies. Null avatar_key = the classic initial circle.
@@ -16,16 +16,18 @@ export interface MovieAvatarDef {
   label: string
   bg: string
   art: ReactNode
+  /** Drawn to the rim already: do not crop in on it. */
+  wide?: boolean
 }
 
-const INK = '#15121b' // matches --color-bg: shapes read as cutouts
-const BONE = '#f3eee5' // matches --color-text
+const INK = '#15121b'
+const BONE = '#f3eee5'
 
 export const AVATAR_CATALOG: MovieAvatarDef[] = [
   {
     key: 'vampire',
     label: 'The Vampire',
-    bg: '#7a2739',
+    bg: '#fc89b1',
     art: (
       <>
         {/* widow's peak, pale face, the fangs */}
@@ -42,12 +44,12 @@ export const AVATAR_CATALOG: MovieAvatarDef[] = [
   {
     key: 'robot',
     label: 'The Robot',
-    bg: '#3f5d73',
+    bg: '#ffa261',
     art: (
       <>
         <rect x="16" y="18" width="32" height="28" rx="6" fill={BONE} />
         <path d="M32 18v-7M32 11h0" stroke={BONE} strokeWidth="3" strokeLinecap="round" />
-        <circle cx="32" cy="9" r="3" fill="#e7b24e" />
+        <circle cx="32" cy="9" r="3" fill="#c0392b" />
         <rect x="22" y="26" width="8" height="8" rx="2" fill={INK} />
         <rect x="34" y="26" width="8" height="8" rx="2" fill={INK} />
         <circle cx="26" cy="30" r="1.6" fill="#51c5be" />
@@ -61,7 +63,7 @@ export const AVATAR_CATALOG: MovieAvatarDef[] = [
   {
     key: 'alien',
     label: 'The Visitor',
-    bg: '#3c6b4f',
+    bg: '#c3b3f8',
     art: (
       <>
         <path d="M32 10c11 0 17 8 17 17 0 12-9 25-17 25S15 39 15 27c0-9 6-17 17-17Z" fill="#9fd68a" />
@@ -74,7 +76,7 @@ export const AVATAR_CATALOG: MovieAvatarDef[] = [
   {
     key: 'ghost',
     label: 'The Ghost',
-    bg: '#4b435c',
+    bg: '#7fcdf8',
     art: (
       <>
         <path d="M32 10c-10 0-16 8-16 18v22l5-4 5 4 6-4 6 4 5-4 5 4V28c0-10-6-18-16-18Z" fill={BONE} />
@@ -87,7 +89,7 @@ export const AVATAR_CATALOG: MovieAvatarDef[] = [
   {
     key: 'zombie',
     label: 'The Undead',
-    bg: '#5a6b3b',
+    bg: '#fc89b1',
     art: (
       <>
         <path d="M18 26c0-9 6-14 14-14s14 5 14 14v10c0 9-6 14-14 14s-14-5-14-14V26Z" fill="#b9c98a" />
@@ -102,7 +104,7 @@ export const AVATAR_CATALOG: MovieAvatarDef[] = [
   {
     key: 'wizard',
     label: 'The Wizard',
-    bg: '#41497f',
+    bg: '#f8cd3c',
     art: (
       <>
         <path d="M32 6 18 30h28L32 6Z" fill="#6b74b8" />
@@ -119,7 +121,7 @@ export const AVATAR_CATALOG: MovieAvatarDef[] = [
   {
     key: 'detective',
     label: 'The Detective',
-    bg: '#6b5537',
+    bg: '#f8cd3c',
     art: (
       <>
         <path d="M20 20c0-4 5-8 12-8s12 4 12 8l1 4H19l1-4Z" fill={INK} />
@@ -135,7 +137,7 @@ export const AVATAR_CATALOG: MovieAvatarDef[] = [
   {
     key: 'cowboy',
     label: 'The Cowboy',
-    bg: '#8a5a2c',
+    bg: '#8fe28a',
     art: (
       <>
         <path d="M24 16c0-4 3-7 8-7s8 3 8 7l1 6c4 0 9 1 9 3s-8 4-18 4-18-2-18-4 5-3 9-3l1-6Z" fill={INK} />
@@ -150,7 +152,7 @@ export const AVATAR_CATALOG: MovieAvatarDef[] = [
   {
     key: 'hero',
     label: 'The Hero',
-    bg: '#b3452e',
+    bg: '#c3b3f8',
     art: (
       <>
         <circle cx="32" cy="32" r="19" fill="#e8c39a" />
@@ -164,7 +166,7 @@ export const AVATAR_CATALOG: MovieAvatarDef[] = [
   {
     key: 'royal',
     label: 'The Royal',
-    bg: '#7c3f63',
+    bg: '#fc89b1',
     art: (
       <>
         <path d="M18 22l4-10 5 6 5-9 5 9 5-6 4 10H18Z" fill="#f2cd77" />
@@ -181,7 +183,7 @@ export const AVATAR_CATALOG: MovieAvatarDef[] = [
   {
     key: 'pirate',
     label: 'The Pirate',
-    bg: '#2e4a56',
+    bg: '#7fcdf8',
     art: (
       <>
         <path d="M17 24c1-9 7-14 15-14s14 5 15 14l1 3H16l1-3Z" fill={INK} />
@@ -198,7 +200,7 @@ export const AVATAR_CATALOG: MovieAvatarDef[] = [
   {
     key: 'monster',
     label: 'The Kaiju',
-    bg: '#2f5e50',
+    bg: '#fc89b1',
     art: (
       <>
         <path d="M32 8l4 6 7-3-1 8 8 2-6 6 5 6-9 1 1 9-9-4-9 4 1-9-9-1 5-6-6-6 8-2-1-8 7 3 4-6Z" fill="#6fae74" />
@@ -211,42 +213,43 @@ export const AVATAR_CATALOG: MovieAvatarDef[] = [
   },
   {
     key: 'shark',
+    wide: true,
     label: 'The Shark',
-    bg: '#1f3a5f',
+    bg: '#8fe28a',
     art: (
       <>
-        <path d="M10 44c8 0 10-6 22-6s14 6 22 6v10H10V44Z" fill="#2c5382" />
-        <path d="M32 12c8 5 12 14 12 24l-12-6-12 6c0-10 4-19 12-24Z" fill={BONE} />
-        <path d="M32 30l10 5c-2 6-5 9-10 9s-8-3-10-9l10-5Z" fill={BONE} />
-        <path d="M25 40l2.4 4 2.4-4 2.4 4 2.4-4 2.4 4 2.4-4" stroke={INK} strokeWidth="1.8" fill="none" strokeLinejoin="round" />
-        <circle cx="27" cy="33" r="1.8" fill={INK} />
-        <circle cx="37" cy="33" r="1.8" fill={INK} />
+        {/* head on, coming up: the snout, the pale belly, the grin */}
+        <path d="M32 5.6C45.6 17.6 52 36.8 52 67.2H12C12 36.8 18.4 17.6 32 5.6Z" fill="#43536a" />
+        <path d="M32 33.6c10.4 0 15.2 12.8 15.2 33.6H16.8c0-20.8 4.8-33.6 15.2-33.6Z" fill={BONE} />
+        <circle cx="22.2" cy="31.4" r="3.4" fill={INK} />
+        <circle cx="41.8" cy="31.4" r="3.4" fill={INK} />
+        <path d="M19.8 48.8c3.900-6.4 20.500-6.4 24.4 0l-4.2 1.900-3.8 4.8-4.2-4.8-4.2 4.8-3.8-4.8-4.2-1.900Z" fill={INK} />
       </>
     ),
   },
   {
     key: 'dino',
     label: 'The Dino',
-    bg: '#5c5230',
+    bg: '#ffa261',
     art: (
       <>
-        <path d="M14 20c10-8 26-8 34-2 4 3 4 8 0 10l-14 4v6l-4-2v6l-4-3v7c-6-2-12-8-12-16v-10Z" fill="#a4b060" />
+        <path d="M14 20c10-8 26-8 34-2 4 3 4 8 0 10l-14 4v6l-4-2v6l-4-3v7c-6-2-12-8-12-16v-10Z" fill="#4f8f5a" />
         <circle cx="24" cy="22" r="2.6" fill={INK} />
         <path d="M34 28l3 5 3-6 3 5 3-6" stroke={INK} strokeWidth="2" fill="none" strokeLinejoin="round" />
-        <path d="M14 24c-3 1-5 4-4 8" stroke="#a4b060" strokeWidth="4" strokeLinecap="round" fill="none" />
+        <path d="M14 24c-3 1-5 4-4 8" stroke="#4f8f5a" strokeWidth="4" strokeLinecap="round" fill="none" />
       </>
     ),
   },
   {
     key: 'astronaut',
     label: 'The Astronaut',
-    bg: '#41414f',
+    bg: '#f8cd3c',
     art: (
       <>
         <circle cx="32" cy="30" r="19" fill={BONE} />
         <path d="M18 30c0-9 6-14 14-14s14 5 14 14v3c0 3-6 5-14 5s-14-2-14-5v-3Z" fill={INK} />
         <path d="M22 26c2-4 6-6 10-6" stroke="#51c5be" strokeWidth="2.4" strokeLinecap="round" fill="none" />
-        <rect x="24" y="49" width="16" height="7" rx="3" fill="#e7b24e" />
+        <rect x="22" y="49" width="20" height="16" rx="4" fill="#aab3c2" />
         <circle cx="53" cy="12" r="2" fill={BONE} />
         <circle cx="10" cy="18" r="1.4" fill={BONE} />
       </>
@@ -255,7 +258,7 @@ export const AVATAR_CATALOG: MovieAvatarDef[] = [
   {
     key: 'clown',
     label: 'The Clown',
-    bg: '#8a2f2f',
+    bg: '#c3b3f8',
     art: (
       <>
         <path d="M20 26c0-8 5-13 12-13s12 5 12 13v8c0 8-5 14-12 14s-12-6-12-14v-8Z" fill={BONE} />
@@ -271,7 +274,7 @@ export const AVATAR_CATALOG: MovieAvatarDef[] = [
   {
     key: 'popcorn',
     label: 'The Popcorn',
-    bg: '#a03d33',
+    bg: '#7fcdf8',
     art: (
       <>
         <circle cx="22" cy="16" r="5" fill={BONE} />
@@ -286,8 +289,9 @@ export const AVATAR_CATALOG: MovieAvatarDef[] = [
   },
   {
     key: 'threeD',
+    wide: true,
     label: 'The 3D Glasses',
-    bg: '#33565e',
+    bg: '#f8cd3c',
     art: (
       <>
         <rect x="8" y="24" width="48" height="16" rx="5" fill={BONE} />
@@ -301,7 +305,7 @@ export const AVATAR_CATALOG: MovieAvatarDef[] = [
   {
     key: 'clapper',
     label: 'The Clapper',
-    bg: '#3d3d46',
+    bg: '#8fe28a',
     art: (
       <>
         <path d="M12 22 48 12l3 9-36 10-3-9Z" fill={INK} />
@@ -314,7 +318,7 @@ export const AVATAR_CATALOG: MovieAvatarDef[] = [
   {
     key: 'reel',
     label: 'The Reel',
-    bg: '#5b4a6b',
+    bg: '#ffa261',
     art: (
       <>
         <circle cx="30" cy="30" r="20" fill={BONE} />
@@ -357,10 +361,10 @@ export function Avatar({ avatarKey, displayName, color, size, className = '' }: 
     return (
       <span
         aria-hidden
-        className={`grid shrink-0 place-items-center overflow-hidden rounded-full ${className}`}
+        className={`mp-face grid shrink-0 place-items-center overflow-hidden rounded-full ${className}`}
         style={{ width: size, height: size, backgroundColor: def.bg }}
       >
-        <svg width={size} height={size} viewBox="0 0 64 64" aria-hidden>
+        <svg width={size} height={size} viewBox={def.wide ? '0 0 64 64' : '5 5 54 54'} aria-hidden>
           {def.art}
         </svg>
       </span>
@@ -369,11 +373,12 @@ export function Avatar({ avatarKey, displayName, color, size, className = '' }: 
   return (
     <span
       aria-hidden
-      className={`grid shrink-0 place-items-center rounded-full font-mono font-bold text-bg ${className}`}
+      className={`mp-face grid shrink-0 place-items-center rounded-full font-black text-ink [font-stretch:75%] ${className}`}
       style={{
         width: size,
         height: size,
-        fontSize: Math.max(10, Math.round(size * 0.4)),
+        fontSize: Math.max(11, Math.round(size * 0.56)),
+        lineHeight: 1,
         backgroundColor: color,
       }}
     >

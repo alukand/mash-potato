@@ -5,6 +5,8 @@ import { GENRES, genreOrderText } from '../lib/genres'
 import type { GenreKey, GenreRule } from '../lib/genres'
 import type { TasteMode } from '../lib/rubricCatalog'
 import { GenreRubricSheet } from './GenreRubricSheet'
+import { CheckIcon, Problem } from './ui'
+import { saidWhy } from '../lib/saidWhy'
 
 // Profile: which genre leads your solo ratings, and your own rubric for each
 // genre (Cinephiles). A genre rubric is yours everywhere: solo and in every
@@ -40,24 +42,17 @@ export function GenreRubrics({ userId, mode }: { userId: string; mode: TasteMode
       await setMyGenreRule(userId, next)
     } catch (err) {
       setRule(prev)
-      setError(err instanceof Error ? err.message : 'Could not change that.')
+      setError(saidWhy(err, 'That did not change. Try again.'))
     } finally {
       setBusy(false)
     }
   }
 
-  const pill = (on: boolean) =>
-    `min-h-11 flex-1 rounded-full border px-3 text-[13px] font-semibold transition-colors disabled:opacity-60 ${
-      on ? 'border-teal/50 bg-teal/10 text-teal' : 'border-line text-muted hover:text-text active:bg-surface-2'
-    }`
-
   return (
     <div>
-      <p className="text-[13px] font-semibold">Which genre a solo rating is scored as</p>
-      <p className="mt-1 text-[12px] leading-snug text-muted">
-        Most titles have more than one genre. Each group sets its own for its rounds.
-      </p>
-      <div role="radiogroup" aria-label="Which genre a solo rating is scored as" className="mt-2.5 flex gap-2">
+      <h3 className="t-row">When a title has several genres</h3>
+      <p className="t-body mt-1.5 text-muted">A solo rating is scored as one of them. Each group decides for its own rounds.</p>
+      <div role="radiogroup" aria-label="Which genre a solo rating is scored as" className="mt-3 flex flex-wrap gap-2">
         {(['first', 'order'] as const).map((value) => (
           <button
             key={value}
@@ -66,78 +61,55 @@ export function GenreRubrics({ userId, mode }: { userId: string; mode: TasteMode
             aria-checked={rule === value}
             disabled={busy || rule === null}
             onClick={() => void changeRule(value)}
-            className={pill(rule === value)}
+            className="mp-chip"
           >
             {value === 'first' ? "The title's main genre" : 'Our fixed order'}
           </button>
         ))}
       </div>
-      {/* Straight under the pills: below the sixteen genres it went unseen. */}
-      {error && (
-        <p role="alert" className="mt-2 text-[13px] leading-snug text-coral">
-          {error}
-        </p>
-      )}
-      <p className="mt-2 text-[12px] leading-snug text-muted">
-        {rule === 'order'
-          ? `Our order: ${genreOrderText()}.`
-          : 'The main genre is the first one listed for a title.'}
-      </p>
+      {error && <Problem className="bleed-x mt-3">{error}</Problem>}
+      {rule === 'order' && <p className="t-small mt-3 text-muted">Our order: {genreOrderText()}.</p>}
 
-      <div className="mt-5 border-t border-line/50 pt-4">
-        {mode === null ? (
-          // Taste mode not loaded yet: wait, rather than guess the Cinephile editor.
-          <p className="text-[13px] text-muted">Loading…</p>
-        ) : mode === 'casual' ? (
-          <p className="text-[13px] leading-snug text-muted">
-            Normies score each genre&apos;s standard card: a horror film adds Fear Factor, a
-            documentary scores Editing in place of Writing. Switch to Cinephile to make your own.
+      <h3 className="t-row mt-8">Your own card for a genre</h3>
+      {mode === null ? (
+        // Taste mode not loaded yet: wait, rather than guess the Cinephile editor.
+        <p className="t-body mt-1.5 text-muted">Loading…</p>
+      ) : mode === 'casual' ? (
+        <p className="t-body mt-1.5 text-muted">
+          Normies score each genre's standard card: a horror film adds Fear Factor, a documentary scores Editing in place
+          of Writing. Switch to Cinephile to make your own.
+        </p>
+      ) : (
+        <>
+          <p className="t-body mt-1.5 text-muted">
+            Every genre starts from its standard. Make one your own and it is used for that genre everywhere, alone and in
+            all your groups.
           </p>
-        ) : (
-          <>
-            <p className="text-[13px] leading-snug text-muted">
-              Each genre starts from its standard: your usual rubric plus what the genre adds.
-              Make one your own and it&apos;s used for that genre everywhere, solo and in all your
-              groups.
-            </p>
-            {mine === null ? (
-              <p className="py-4 text-[13px] text-muted">{error ? '' : 'Loading…'}</p>
-            ) : (
-              <ul className="mt-3 divide-y divide-line/50">
-                {GENRES.map((g) => {
-                  const own = mine.get(g.key)
-                  return (
-                    <li key={g.key}>
-                      <button
-                        type="button"
-                        onClick={() => setEditing(g.key)}
-                        className="group flex min-h-12 w-full items-center gap-3 py-2.5 text-left transition-colors active:bg-surface-2"
-                      >
-                        <span className="min-w-0 flex-1">
-                          <span className="block text-[14px] font-medium transition-colors group-hover:text-teal">
-                            {g.label}
-                          </span>
-                          {/* Only what the row does not already say: what this genre's standard changes. */}
-                          {!own && g.change && (
-                            <span className="mt-0.5 block text-[12px] leading-snug text-muted">
-                              Standard: {g.change}
-                            </span>
-                          )}
-                        </span>
-                        {own && (
-                          <span className="shrink-0 rounded-full border border-gold/40 bg-gold/10 px-2.5 py-0.5 font-mono text-[9px] uppercase tracking-wide text-gold">
-                            Yours
-                          </span>
-                        )}
-                      </button>
-                    </li>
-                  )
-                })}
-              </ul>
-            )}
-          </>
-        )}
-      </div>
+          {mine === null ? (
+            !error && <p className="t-body mt-3 text-muted">Loading…</p>
+          ) : (
+            <ul className="mt-4 flex flex-wrap gap-2">
+              {GENRES.map((g) => {
+                const own = Boolean(mine.get(g.key))
+                return (
+                  <li key={g.key}>
+                    <button
+                      type="button"
+                      onClick={() => setEditing(g.key)}
+                      aria-label={`${g.label}, ${own ? 'your own card' : 'the standard'}`}
+                      data-on={own || undefined}
+                      className="mp-chip"
+                    >
+                      {own && <CheckIcon size={16} />}
+                      {g.label}
+                    </button>
+                  </li>
+                )
+              })}
+            </ul>
+          )}
+        </>
+      )}
 
       {editing && (
         <GenreRubricSheet

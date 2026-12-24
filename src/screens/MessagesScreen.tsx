@@ -6,58 +6,57 @@ import {
   fetchGroupmates,
   fetchInbox,
   fetchPeopleProfiles,
+  fetchTermsAccepted,
   onInboxChange,
   searchMessages,
   startDm,
 } from '../lib/api'
 import type { GroupmateInfo, InboxEntry, MessageHit } from '../lib/api'
-import { colorForUser, colorForGroup, initialOf } from '../lib/palette'
+import { colorForUser } from '../lib/palette'
+import { whenLabel } from '../lib/timeAgo'
 import { Avatar } from '../components/avatars'
-import { GroupMark, UnreadBadge } from '../components/ui'
+import { HouseRulesSheet } from '../components/HouseRulesSheet'
+import { InboxRow } from '../components/InboxRow'
+import { LoadingCards } from '../components/Moments'
+import { REQUEST_NOTE, RequestAnswer } from '../components/RequestAnswer'
+import { SearchBand } from '../components/SearchBand'
+import { Sticker } from '../components/Sticker'
+import { Action, Arrow, Chevron, HeaderAction, Problem, SectionTitle } from '../components/ui'
+import { saidWhy } from '../lib/saidWhy'
 
 interface MessagesScreenProps {
   userId: string
-  /** Display names for the people in your DMs (groupmates, mostly). */
+  /** Bumped by the app on resume or a push tap: load again. */
+  refreshTick?: number
   onOpenThread: (conversationId: string) => void
-  onBack: () => void
 }
 
-/** "9:41" today, "Tue" this week, else "12 Jul". */
-function whenLabel(iso: string): string {
-  const d = new Date(iso)
-  const now = new Date()
-  const sameDay = d.toDateString() === now.toDateString()
-  if (sameDay) return d.toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' })
-  const days = (now.getTime() - d.getTime()) / 86400000
-  if (days < 7) return d.toLocaleDateString(undefined, { weekday: 'short' })
-  return d.toLocaleDateString(undefined, { day: 'numeric', month: 'short' })
-}
-
-// The message centre: pending requests first (they need an answer), then every
-// conversation by recent activity. A DM's name comes from the groupmate
-// roster; a group chat or custom chat carries its own title.
-export function MessagesScreen({ userId, onOpenThread, onBack }: MessagesScreenProps) {
+/**
+ * Every conversation: people waiting for an answer first, then the rest by
+ * what happened last. A chat of two takes its name from the groupmate roster;
+ * a group's carries its own.
+ */
+export function MessagesScreen({ userId, refreshTick, onOpenThread }: MessagesScreenProps) {
   const [entries, setEntries] = useState<InboxEntry[] | undefined>(undefined)
   const [people, setPeople] = useState<Map<string, GroupmateInfo>>(new Map())
   const [error, setError] = useState<string | null>(null)
   /** Rows with a call in flight. A set, because two can be answered at once. */
   const [busyIds, setBusyIds] = useState<Set<string>>(new Set())
   const [composing, setComposing] = useState(false)
+  const [finding, setFinding] = useState(false)
   const [query, setQuery] = useState('')
   const [hits, setHits] = useState<MessageHit[] | null>(null)
   const [searching, setSearching] = useState(false)
   const [searchError, setSearchError] = useState<string | null>(null)
-  /** The request row showing its coral confirm, and for which action. */
-  const [confirming, setConfirming] = useState<{
-    id: string
-    kind: 'ignore' | 'block'
-  } | null>(null)
+  /** Who you were about to write to, while the house rules are up. */
+  const [rulesFor, setRulesFor] = useState<GroupmateInfo | null>(null)
   /** undefined = not fetched yet; null = the fetch failed. */
   const [archived, setArchived] = useState<InboxEntry[] | null | undefined>(undefined)
   const [archivedOpen, setArchivedOpen] = useState(false)
-  // A ref as well, so load() can read it without being rebuilt, which would
-  // resubscribe the realtime channel on every toggle.
-  const archivedOpenRef = useRef(false)
+  // Archived chats are wanted: their line is open, or a search may name one. A
+  // ref, so load() can read it without being rebuilt, which would resubscribe
+  // the realtime channel on every toggle.
+  const wantArchived = useRef(false)
   const loadSeq = useRef(0)
 
   const load = useCallback(async () => {
@@ -67,8 +66,7 @@ export function MessagesScreen({ userId, onOpenThread, onBack }: MessagesScreenP
       const [inbox, mates, shelved] = await Promise.all([
         fetchInbox(false),
         fetchGroupmates(),
-        // Archived chats are fetched only once their disclosure is open.
-        archivedOpenRef.current ? fetchInbox(true).catch(() => null) : undefined,
+        wantArchived.current ? fetchInbox(true).catch(() => null) : undefined,
       ])
       if (seq !== loadSeq.current) return
       const roster = new Map(mates.map((m) => [m.userId, m]))
@@ -96,9 +94,9 @@ export function MessagesScreen({ userId, onOpenThread, onBack }: MessagesScreenP
       setError(null)
     } catch (err) {
       if (seq !== loadSeq.current) return
-      setError(err instanceof Error ? err.message : 'Could not load your messages')
+      setError(saidWhy(err, 'Your messages could not load.'))
       // Do not leave an open disclosure on "Loading…".
-      if (archivedOpenRef.current) setArchived((a) => a ?? null)
+      if (wantArchived.current) setArchived((a) => a ?? null)
     }
   }, [])
 
@@ -106,6 +104,14 @@ export function MessagesScreen({ userId, onOpenThread, onBack }: MessagesScreenP
     void load()
     return onInboxChange(() => void load())
   }, [load])
+
+  // Realtime does not replay what it missed. Not on mount, which has just loaded.
+  const seenTick = useRef(refreshTick)
+  useEffect(() => {
+    if (seenTick.current === refreshTick) return
+    seenTick.current = refreshTick
+    void load()
+  }, [refreshTick, load])
 
   // Debounced full-text search. RLS decides what is findable, not the RPC:
   // search_my_messages is SECURITY INVOKER precisely so it can never drift
@@ -131,7 +137,7 @@ export function MessagesScreen({ userId, onOpenThread, onBack }: MessagesScreenP
           if (cancelled) return
           // Its own line: an empty list here would read as "nothing matches".
           setHits(null)
-          setSearchError(err instanceof Error ? err.message : 'Could not search your messages')
+          setSearchError(saidWhy(err, 'The search did not go through. Try again.'))
         })
         .finally(() => !cancelled && setSearching(false))
     }, 300)
@@ -169,7 +175,7 @@ export function MessagesScreen({ userId, onOpenThread, onBack }: MessagesScreenP
       }
       await load()
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Could not answer that request')
+      setError(saidWhy(err, 'That did not go through. Try again.'))
     } finally {
       markBusy(e.conversationId, false)
     }
@@ -187,7 +193,7 @@ export function MessagesScreen({ userId, onOpenThread, onBack }: MessagesScreenP
       await blockUserRpc(other, e.conversationId)
       await load()
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Could not block them')
+      setError(saidWhy(err, 'They could not be blocked. Try again.'))
     } finally {
       markBusy(e.conversationId, false)
     }
@@ -197,11 +203,16 @@ export function MessagesScreen({ userId, onOpenThread, onBack }: MessagesScreenP
     markBusy(other.userId, true)
     setError(null)
     try {
+      // The server wants the house rules agreed to before a first word to anyone.
+      if (!(await fetchTermsAccepted(userId))) {
+        setRulesFor(other)
+        return
+      }
       const id = await startDm(other.userId)
       setComposing(false)
       onOpenThread(id)
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Could not open that chat')
+      setError(saidWhy(err, 'That chat could not open. Try again.'))
     } finally {
       markBusy(other.userId, false)
     }
@@ -209,394 +220,249 @@ export function MessagesScreen({ userId, onOpenThread, onBack }: MessagesScreenP
 
   function toggleArchived() {
     const open = !archivedOpen
-    archivedOpenRef.current = open
+    wantArchived.current = open
     setArchivedOpen(open)
     if (open) void load()
   }
 
   // Requests need an answer, so they sit above the ordinary list. Only ones
   // sent TO you: your own unanswered request is just a quiet thread.
-  const requests = (entries ?? []).filter(
-    (e) => e.requestState === 'pending' && e.requestedBy !== userId,
-  )
-  const threads = (entries ?? []).filter(
-    (e) => !(e.requestState === 'pending' && e.requestedBy !== userId),
-  )
-  // The search has the screen from the first keystroke that counts, not only
-  // once results exist, so "Searching…" shows for the first search too.
-  const searchOpen = searching || hits !== null || searchError !== null
+  const isRequest = (e: InboxEntry) => e.requestState === 'pending' && e.requestedBy !== userId
+  const requests = (entries ?? []).filter(isRequest)
+  // A chat of two that nobody has written in was only ever opened: it is not a
+  // conversation yet. A group's is, because it is there to be found.
+  const threads = (entries ?? []).filter((e) => !isRequest(e) && (e.kind !== 'dm' || e.lastMessageId !== null))
+  // `people` also names strangers who wrote to you; these are the ones you know.
+  const mates = [...people.values()].filter((p) => p.sharedGroups.length > 0)
 
-  // One conversation row, shared by the inbox and the archived list.
-  const threadRow = (e: InboxEntry) => {
-    const name = nameFor(e)
-    const mine = e.lastSenderId === userId
+  const row = (e: InboxEntry) => (
+    <li key={e.conversationId}>
+      <InboxRow
+        entry={e}
+        name={nameFor(e)}
+        avatarKey={e.otherUserId ? (people.get(e.otherUserId)?.avatarKey ?? null) : null}
+        sender={e.lastSenderId ? people.get(e.lastSenderId)?.displayName : undefined}
+        userId={userId}
+        onOpen={() => onOpenThread(e.conversationId)}
+      />
+    </li>
+  )
+
+  if (finding) {
+    const typed = query.trim().length >= 2
     return (
-      <button
-        key={e.conversationId}
-        type="button"
-        onClick={() => onOpenThread(e.conversationId)}
-        className="group flex w-full items-center gap-3 px-4 py-3 text-left transition-colors active:bg-surface-2"
-      >
-        {e.kind === 'group' && e.groupId ? (
-          <GroupMark groupId={e.groupId} name={name} size={36} />
-        ) : e.kind === 'custom' ? (
-          <span
-            aria-hidden
-            className="grid h-9 w-9 shrink-0 place-items-center rounded-full font-display text-[15px] font-semibold text-bg"
-            style={{ backgroundColor: colorForGroup(e.conversationId) }}
+      <div>
+        <HeaderAction>
+          <button
+            type="button"
+            className="mp-chip"
+            data-on
+            onClick={() => {
+              setFinding(false)
+              setQuery('')
+            }}
           >
-            {initialOf(name)}
-          </span>
+            Done
+          </button>
+        </HeaderAction>
+        <SearchBand autoFocus value={query} onChange={setQuery} label="Search your messages" placeholder="Find a message" />
+        {!typed ? (
+          <p className="t-body mt-4 text-muted">A word someone used, in any chat you are in.</p>
+        ) : searchError !== null ? (
+          <Problem className="bleed-x mt-0.5">{searchError}</Problem>
+        ) : searching && !hits?.length ? (
+          <p role="status" className="t-body mt-4 text-muted">
+            Looking…
+          </p>
+        ) : hits === null || hits.length === 0 ? (
+          <p className="t-body mt-4">Nobody has said “{query.trim()}”.</p>
         ) : (
-          <Avatar
-            avatarKey={e.otherUserId ? (people.get(e.otherUserId)?.avatarKey ?? null) : null}
-            displayName={name}
-            color={colorForUser(e.otherUserId ?? e.conversationId)}
-            size={36}
-          />
+          <ul className="bleed-x mt-0.5 flex flex-col gap-0.5">
+            {hits.map((h) => {
+              const chat = [...(entries ?? []), ...(archived ?? [])].find((e) => e.conversationId === h.conversationId)
+              const mine = h.senderId === userId
+              const from = mine ? 'You' : people.get(h.senderId)?.displayName
+              // A chat of two is named by whoever is not you.
+              const who = mine && chat?.kind === 'dm' ? `You to ${nameFor(chat)}` : from
+              return (
+                <li key={h.messageId}>
+                  <button
+                    type="button"
+                    onClick={() => onOpenThread(h.conversationId)}
+                    className="flex min-h-[72px] w-full items-center gap-4 bg-surface px-5 py-3 text-left transition-colors active:bg-surface-2"
+                  >
+                    <span className="min-w-0 flex-1">
+                      <span className="t-row line-clamp-2 break-words">{h.body}</span>
+                      <span className="t-small mt-1 block text-muted">
+                        {who ? `${who}, ` : ''}
+                        {chat && chat.kind !== 'dm' ? `${nameFor(chat)}, ` : ''}
+                        {whenLabel(h.createdAt)}
+                      </span>
+                    </span>
+                    <Arrow />
+                  </button>
+                </li>
+              )
+            })}
+          </ul>
         )}
-        <span className="min-w-0 flex-1">
-          <span className="flex items-baseline justify-between gap-2">
-            <span className="min-w-0 truncate text-[14px] font-medium">{name}</span>
-            <span className="shrink-0 font-mono text-[10px] text-muted">
-              {whenLabel(e.lastMessageAt)}
-            </span>
-          </span>
-          <span className="mt-0.5 flex items-center justify-between gap-2">
-            <span
-              className={`min-w-0 truncate text-[13px] leading-snug ${
-                e.unreadCount > 0 ? 'text-text' : 'text-muted'
-              }`}
-            >
-              {e.lastMessageKind === 'title'
-                ? `${mine ? 'You shared' : 'Shared'} ${e.lastMessagePreview}`
-                : e.lastMessageKind === 'playlist'
-                  ? `${mine ? 'You shared' : 'Shared'} ${e.lastMessagePreview}`
-                  : e.lastMessagePreview || 'No messages yet'}
-            </span>
-            <span className="flex shrink-0 items-center gap-1.5">
-              {e.muted && (
-                <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" className="text-muted" aria-label="Muted">
-                  <path d="M3 3l18 18M18 8a6 6 0 0 0-9-5M6 9v3l-2 3h11" />
-                </svg>
-              )}
-              <UnreadBadge count={e.unreadCount} />
-            </span>
-          </span>
-        </span>
-      </button>
+      </div>
     )
   }
 
   return (
-    <div className="px-5 pt-safe">
-      <header className="mp-rise mb-5 flex items-center justify-between">
-        <button
-          type="button"
-          onClick={onBack}
-          aria-label="Back"
-          className="grid h-11 w-11 place-items-center rounded-full border border-line/60 text-text transition-colors hover:text-teal active:bg-surface-2"
-        >
-          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden>
-            <path d="m15 5-7 7 7 7" />
-          </svg>
+    <div>
+      <HeaderAction>
+        <button type="button" onClick={() => setComposing((v) => !v)} aria-expanded={composing} data-on={composing || undefined} className="mp-chip">
+          {composing ? 'Close' : 'New message'}
         </button>
-        <p className="text-[11px] font-semibold uppercase tracking-[0.2em] text-muted">
-          Messages
-        </p>
-        <button
-          type="button"
-          onClick={() => setComposing((v) => !v)}
-          aria-expanded={composing}
-          className={`rounded-full border px-3 py-1.5 font-mono text-[10px] font-bold uppercase tracking-[0.14em] transition-colors ${
-            composing
-              ? 'border-teal/40 bg-teal/10 text-teal'
-              : 'border-line bg-surface-2 text-muted hover:border-teal/50 hover:text-text'
-          }`}
-        >
-          {composing ? 'Close' : 'New'}
-        </button>
-      </header>
+      </HeaderAction>
 
       {/* The first load's error is shown with its retry, where the list goes. */}
-      {error && entries !== undefined && (
-        <p role="alert" className="mp-rise mb-3 text-[13px] leading-snug text-coral">
-          {error}
-        </p>
-      )}
-
-      {/* ---- search everything you can see ---- */}
-      <div className="mp-rise mb-4">
-        <input
-          type="text"
-          value={query}
-          maxLength={100}
-          onChange={(e) => setQuery(e.target.value)}
-          aria-label="Search your messages"
-          placeholder="Search your messages…"
-          className="w-full rounded-xl border border-line bg-surface-2 px-3.5 py-2.5 text-[13px] text-text placeholder:text-muted/70 outline-none transition-colors focus:border-teal/60"
-        />
-      </div>
-
-      {searchOpen && (
-        <section className="mp-rise mb-6">
-          <div className="mb-2 flex items-baseline justify-between px-1">
-            <p className="text-[11px] font-semibold uppercase tracking-[0.2em] text-muted">
-              Results{' '}
-              {hits !== null && (
-                <span className="tabular ml-1 font-mono text-[10px]">{hits.length}</span>
-              )}
-            </p>
-            {/* The negative margin keeps the row's height: only the tap
-                target grows. */}
-            <button
-              type="button"
-              onClick={() => setQuery('')}
-              className="-my-3 min-h-11 min-w-11 px-2 font-mono text-[10px] uppercase tracking-wide text-muted hover:text-text"
-            >
-              Clear
-            </button>
-          </div>
-          {searching ? (
-            <p className="px-1 text-[13px] text-muted">Searching…</p>
-          ) : searchError !== null ? (
-            <p role="alert" className="px-1 text-[13px] leading-snug text-coral">
-              {searchError}
-            </p>
-          ) : hits === null || hits.length === 0 ? (
-            <p className="px-1 text-[13px] leading-snug text-muted">
-              Nothing matches “{query.trim()}”.
-            </p>
-          ) : (
-            <div className="mp-card divide-y divide-line/50 overflow-hidden rounded-[22px]">
-              {hits.map((h) => {
-                const conv = [...(entries ?? []), ...(archived ?? [])].find(
-                  (e) => e.conversationId === h.conversationId,
-                )
-                return (
-                  <button
-                    key={h.messageId}
-                    type="button"
-                    onClick={() => onOpenThread(h.conversationId)}
-                    className="group flex w-full items-center gap-3 px-4 py-3 text-left transition-colors active:bg-surface-2"
-                  >
-                    <span className="min-w-0 flex-1">
-                      <span className="block truncate text-[13px] leading-snug">{h.body}</span>
-                      <span className="mt-0.5 block truncate font-mono text-[10px] text-muted">
-                        {conv ? nameFor(conv) : 'a chat'}, {whenLabel(h.createdAt)}
-                      </span>
-                    </span>
-                    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round" className="shrink-0 text-muted/60" aria-hidden>
-                      <path d="m9 5 7 7-7 7" />
-                    </svg>
-                  </button>
-                )
-              })}
-            </div>
-          )}
-        </section>
-      )}
+      {error && entries !== undefined && <Problem className="bleed-x mb-4">{error}</Problem>}
 
       {/* ---- start something new ---- */}
-      {composing && !searchOpen && (
-        <section className="mp-rise mb-6">
-          <p className="mb-2 px-1 text-[11px] font-semibold uppercase tracking-[0.2em] text-muted">
-            Message someone
-          </p>
-          {people.size === 0 ? (
-            <p className="px-1 text-[13px] leading-snug text-muted">
-              Nobody to message yet. People you share a group with show up here.
-            </p>
+      {composing && (
+        <section className="mp-rise mb-10">
+          <SectionTitle>Who to?</SectionTitle>
+          {mates.length === 0 ? (
+            <p className="t-body text-muted">Nobody yet. Whoever you share a group with shows up here.</p>
           ) : (
-            <div className="mp-card divide-y divide-line/50 overflow-hidden rounded-[22px]">
-              {[...people.values()].map((p) => (
-                <button
-                  key={p.userId}
-                  type="button"
-                  disabled={busyIds.has(p.userId)}
-                  onClick={() => void openDm(p)}
-                  className="group flex w-full items-center gap-3 px-4 py-3 text-left transition-colors active:bg-surface-2 disabled:opacity-50"
-                >
-                  <Avatar
-                    avatarKey={p.avatarKey}
-                    displayName={p.displayName}
-                    color={colorForUser(p.userId)}
-                    size={36}
-                  />
-                  <span className="min-w-0 flex-1">
-                    <span className="block truncate text-[14px] font-medium">
-                      {p.displayName}
+            <ul className="bleed-x">
+              {mates.map((p) => (
+                <li key={p.userId}>
+                  <button
+                    type="button"
+                    disabled={busyIds.has(p.userId)}
+                    onClick={() => void openDm(p)}
+                    className="mp-row flex min-h-[72px] w-full items-center gap-4 px-5 py-2 text-left disabled:opacity-60"
+                  >
+                    <Avatar avatarKey={p.avatarKey} displayName={p.displayName} color={colorForUser(p.userId)} size={52} />
+                    <span className="min-w-0 flex-1">
+                      <span className="t-row block truncate">{p.displayName}</span>
+                      <span className="t-small block truncate text-muted">{p.sharedGroups.join(', ')}</span>
                     </span>
-                    <span className="block truncate font-mono text-[10px] text-muted">
-                      {p.sharedGroups.join(', ')}
-                    </span>
-                  </span>
-                </button>
+                  </button>
+                </li>
               ))}
-            </div>
+            </ul>
           )}
         </section>
       )}
 
-      {/* ---- requests: someone you do not share a group with ---- */}
-      {requests.length > 0 && !searchOpen && (
-        <section className="mp-rise mb-6">
-          <p className="mb-2 px-1 text-[11px] font-semibold uppercase tracking-[0.2em] text-muted">
-            Requests <span className="tabular ml-1 font-mono text-[10px]">{requests.length}</span>
-          </p>
-          <div className="mp-card divide-y divide-line/50 overflow-hidden rounded-[22px]">
+      {/* ---- someone you do not share a group with ---- */}
+      {requests.length > 0 && (
+        <section className="mb-10">
+          <SectionTitle note={REQUEST_NOTE}>
+            {requests.length === 1 ? 'Someone wants to talk' : `${requests.length} people want to talk`}
+          </SectionTitle>
+          <ul className="bleed-x flex flex-col gap-0.5">
             {requests.map((e) => {
               const other = e.otherUserId
               const busy = busyIds.has(e.conversationId)
-              const step = confirming?.id === e.conversationId ? confirming.kind : null
+              const name = nameFor(e)
               return (
-                <div key={e.conversationId} className="px-4 py-3">
-                  <div className="flex items-start gap-3">
-                    <Avatar
-                      avatarKey={other ? (people.get(other)?.avatarKey ?? null) : null}
-                      displayName={nameFor(e)}
-                      color={colorForUser(other ?? e.conversationId)}
-                      size={36}
-                    />
+                <li key={e.conversationId} className="bg-surface px-5 pt-4">
+                  <div className="flex items-start gap-4 pb-4">
+                    <Avatar avatarKey={other ? (people.get(other)?.avatarKey ?? null) : null} displayName={name} color={colorForUser(other ?? e.conversationId)} size={52} />
                     <div className="min-w-0 flex-1">
-                      <p className="truncate text-[14px] font-medium">{nameFor(e)}</p>
-                      {/* Three lines, not one: a first message has to be
+                      <p className="t-h3 break-words">{name}</p>
+                      {/* Four lines, not one: a first message has to be
                           readable before it is answered. */}
-                      <p className="line-clamp-3 break-words text-[13px] leading-snug text-muted">
-                        {e.lastMessagePreview || 'wants to message you'}
-                      </p>
+                      <p className="t-body mt-1 line-clamp-4 break-words">{e.lastMessagePreview || 'Wants to message you.'}</p>
                     </div>
                   </div>
-                  {step === null ? (
-                    <>
-                      <div className="mt-2.5 flex items-center gap-2">
-                        <button
-                          type="button"
-                          disabled={busy}
-                          onClick={() => setConfirming({ id: e.conversationId, kind: 'ignore' })}
-                          className="min-h-11 flex-1 rounded-full border border-line py-2 text-[12px] font-semibold text-muted transition-colors hover:text-text disabled:opacity-50"
-                        >
-                          Ignore
-                        </button>
-                        <button
-                          type="button"
-                          disabled={busy}
-                          onClick={() => void answer(e, true)}
-                          className="min-h-11 flex-1 rounded-full border border-teal/40 bg-teal/10 py-2 text-[12px] font-semibold text-teal transition-colors hover:bg-teal/20 disabled:opacity-50"
-                        >
-                          Accept
-                        </button>
-                      </div>
-                      {other && (
-                        <button
-                          type="button"
-                          disabled={busy}
-                          onClick={() => setConfirming({ id: e.conversationId, kind: 'block' })}
-                          className="mt-1 min-h-11 w-full text-[12px] font-semibold text-coral disabled:opacity-50"
-                        >
-                          Block and report
-                        </button>
-                      )}
-                    </>
-                  ) : (
-                    // Neither can be taken back from here, so the first tap
-                    // only arms it.
-                    <div className="mt-2.5 flex items-center gap-2">
-                      <button
-                        type="button"
-                        onClick={() => setConfirming(null)}
-                        className="min-h-11 flex-1 rounded-full border border-line py-2 text-[12px] font-semibold text-muted transition-colors hover:text-text"
-                      >
-                        Cancel
-                      </button>
-                      <button
-                        type="button"
-                        disabled={busy}
-                        onClick={() => {
-                          setConfirming(null)
-                          if (step === 'ignore') void answer(e, false)
-                          else void blockAndReport(e)
-                        }}
-                        className="min-h-11 flex-1 rounded-full bg-coral/90 py-2 text-[12px] font-bold text-bg disabled:opacity-50"
-                      >
-                        {step === 'ignore' ? 'Ignore' : 'Block and report'}
-                      </button>
-                    </div>
-                  )}
-                </div>
+                  <RequestAnswer
+                    name={name}
+                    busy={busy}
+                    onAccept={() => void answer(e, true)}
+                    onIgnore={() => void answer(e, false)}
+                    onBlock={other ? () => void blockAndReport(e) : undefined}
+                  />
+                </li>
               )
             })}
-          </div>
-          {/* Honest about what Ignore does: it is silent on their end. */}
-          <p className="mt-2 px-2 text-[12px] leading-snug text-muted">
-            Ignoring is quiet. They are not told, and they cannot message you again.
-          </p>
+          </ul>
         </section>
       )}
 
       {/* ---- the conversations ---- */}
-      {searchOpen ? null : entries === undefined ? (
+      {entries === undefined ? (
         error ? (
           // A failed first load used to sit on "Loading…" for good.
-          <div className="mp-rise py-10 text-center">
-            <p role="alert" className="text-[13px] leading-snug text-coral">
-              {error}
-            </p>
-            <button
-              type="button"
-              onClick={() => {
-                setError(null)
-                void load()
-              }}
-              className="mt-3 min-h-11 rounded-full border border-teal/40 bg-teal/10 px-5 text-[13px] font-semibold text-teal transition-colors hover:bg-teal/20"
-            >
-              Try again
-            </button>
-          </div>
+          <Problem
+            className="bleed-x"
+            onRetry={() => {
+              setError(null)
+              void load()
+            }}
+          >
+            Your messages could not load.
+          </Problem>
         ) : (
-          <p className="mp-rise py-10 text-center text-[13px] text-muted">Loading…</p>
+          <LoadingCards label="Getting your messages…" />
         )
       ) : threads.length === 0 ? (
-        <div className="mp-rise py-10 text-center">
-          <p className="text-[13px] leading-snug text-muted">
-            No messages yet. Every group you are in has a chat, and you can
-            message anyone you share a group with.
-          </p>
-        </div>
+        requests.length === 0 && (
+          <div>
+            <Sticker name="shouting" className="mb-4 h-32" />
+            <h2 className="t-h2">Nobody has said anything yet</h2>
+            <p className="t-body mt-2 text-muted">Every group you are in has a chat, and you can message anyone you share one with.</p>
+          </div>
+        )
       ) : (
-        <div className="mp-rise mp-card divide-y divide-line/50 overflow-hidden rounded-[22px]">
-          {threads.map(threadRow)}
+        <ul className="bleed-x flex flex-col gap-0.5">{threads.map(row)}</ul>
+      )}
+
+      {/* ---- the two quiet ways further: a search, and what was put away ---- */}
+      {entries !== undefined && (
+        <div className="mt-4">
+          {threads.length > 0 && (
+            <Action
+              icon={
+                <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.8" aria-hidden>
+                  <circle cx="10" cy="10" r="7" />
+                  <path d="m15 15 7 7" />
+                </svg>
+              }
+              onClick={() => {
+                setFinding(true)
+                wantArchived.current = true
+                void load()
+                window.scrollTo(0, 0)
+              }}
+            >
+              Find a message
+            </Action>
+          )}
+          <Action expanded={archivedOpen} icon={<Chevron open={archivedOpen} />} onClick={toggleArchived}>
+            Archived
+          </Action>
+          {!archivedOpen ? null : archived === undefined ? (
+            <p role="status" className="t-body text-muted">
+              One moment…
+            </p>
+          ) : archived === null ? (
+            <Problem className="bleed-x" onRetry={() => void load()}>
+              Archived chats could not load.
+            </Problem>
+          ) : archived.length === 0 ? (
+            <p className="t-body text-muted">Nothing here. Archive a chat from its options and it waits here.</p>
+          ) : (
+            <ul className="bleed-x flex flex-col gap-0.5">{archived.map(row)}</ul>
+          )}
         </div>
       )}
 
-      {/* ---- archived: the way back from Archive, fetched when opened ---- */}
-      {!searchOpen && entries !== undefined && (
-        <section className="mp-rise mt-6">
-          <button
-            type="button"
-            onClick={toggleArchived}
-            aria-expanded={archivedOpen}
-            className="flex min-h-11 w-full items-center justify-between px-1 text-[11px] font-semibold uppercase tracking-[0.2em] text-muted transition-colors hover:text-text"
-          >
-            Archived chats
-            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round" className={`shrink-0 transition-transform ${archivedOpen ? 'rotate-90' : ''}`} aria-hidden>
-              <path d="m9 5 7 7-7 7" />
-            </svg>
-          </button>
-          {!archivedOpen ? null : archived === undefined ? (
-            <p className="px-1 text-[13px] text-muted">Loading…</p>
-          ) : archived === null ? (
-            <p role="alert" className="px-1 text-[13px] leading-snug text-coral">
-              Could not load archived chats.
-            </p>
-          ) : archived.length === 0 ? (
-            <p className="px-1 text-[13px] leading-snug text-muted">No archived chats.</p>
-          ) : (
-            <div className="mp-card divide-y divide-line/50 overflow-hidden rounded-[22px]">
-              {archived.map(threadRow)}
-            </div>
-          )}
-        </section>
+      {rulesFor && (
+        <HouseRulesSheet
+          yes="Agree and write"
+          onAgreed={() => {
+            setRulesFor(null)
+            void openDm(rulesFor)
+          }}
+          onClose={() => setRulesFor(null)}
+        />
       )}
     </div>
   )

@@ -14,7 +14,8 @@ let openHandlerBound = false
 /**
  * Bind the notification-TAP handler once, at app start and before sign-in
  * resolves, so a cold-start tap isn't dropped. The payload's custom keys are
- * ID-only routing data; App listens for the event and lands on the group.
+ * ID-only routing data; App listens for the event and lands on the night, the
+ * thread or the film it is about.
  */
 export async function bindPushOpenHandler(): Promise<void> {
   if (!Capacitor.isNativePlatform() || openHandlerBound) return
@@ -35,10 +36,11 @@ export async function bindPushOpenHandler(): Promise<void> {
         typeof data.conversation_id === 'string' && data.conversation_id !== ''
           ? data.conversation_id
           : null
+      const sessionId = typeof data.session_id === 'string' && data.session_id !== '' ? data.session_id : null
       if (!groupId && !conversationId && (tmdbId === null || mediaType === null)) return
       window.dispatchEvent(
         new CustomEvent('mp:push-open', {
-          detail: { groupId, tmdbId, mediaType, conversationId },
+          detail: { groupId, tmdbId, mediaType, conversationId, sessionId },
         }),
       )
     })

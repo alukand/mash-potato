@@ -17,8 +17,8 @@ import wink from '../assets/stickers/wink.webp'
 // The mascot's sticker set: fifteen poses, cut from brand/mascot-stickers.webp
 // by scripts/brand-assets.mjs. In use today (DESIGN.md "The mascot"):
 //
-//   popcorn    watching: movie night with your crew, your watchlist
-//   shouting   debate: an empty thread waiting for its first take
+//   popcorn    watching: no group yet, no nights yet, an empty list
+//   shouting   debate: a talk or a chat with nothing in it
 //   skeptical  doubt: nothing matched, too little to go on, something failed
 //
 // The rest ship for later. A sticker marks the FEELING of an empty, waiting

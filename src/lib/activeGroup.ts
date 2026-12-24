@@ -35,33 +35,6 @@ export function storeGroupId(id: string): void {
   }
 }
 
-// The active TAB persists the same way: a reload (or iOS reclaiming the
-// webview) lands you back on the tab you were using.
-
-const TAB_KEY = 'mp.activeTab'
-const TAB_IDS = ['home', 'discover', 'rate', 'profile'] as const
-type StoredTab = (typeof TAB_IDS)[number]
-
-export function readStoredTab(): StoredTab | null {
-  try {
-    const v = localStorage.getItem(TAB_KEY)
-    // The Group tab merged into Rate (2026-07-17); old stored values migrate.
-    if (v === 'group') return 'rate'
-    return (TAB_IDS as readonly string[]).includes(v ?? '') ? (v as StoredTab) : null
-  } catch {
-    return null
-  }
-}
-
-export function storeTab(tab: StoredTab): void {
-  try {
-    localStorage.setItem(TAB_KEY, tab)
-  } catch {
-    // ignore
-  }
-}
-
-
 // Recently engaged groups (switched to, invited to a round). The invite
 // picker floats these to the top, most recent first.
 

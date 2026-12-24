@@ -17,32 +17,38 @@ const TOUR_STEPS: TourStep[] = [
   {
     tab: 'home',
     anchor: 'tab-home',
-    title: 'Home is your overview',
-    body: 'Live rounds, fresh reveals, and your saved list, across every group you are in.',
+    title: 'Home is what is next.',
+    body: 'The round that needs you, the last night you had, and what to put on after.',
   },
   {
     tab: 'discover',
     anchor: 'tab-discover',
-    title: 'Discover finds the next one',
-    body: 'One search covers films and shows. The shelves run deep: trending, anime, hidden gems, and rows picked from what you rate.',
+    title: 'Discover finds a film.',
+    body: 'Search films and shows together, or start from something you loved.',
   },
   {
     tab: 'rate',
     anchor: 'tab-rate',
-    title: 'Rate is movie night',
-    body: 'Pick a title, everyone scores blind, then the Reveal drops every number at once.',
+    title: 'Groups is movie night.',
+    body: 'Pick a film. Everyone scores it blind. Then all the numbers come out at once.',
   },
   {
     tab: 'rate',
     anchor: 'settings',
-    title: 'Settings sits up here',
-    body: 'Same corner on every screen. This is where your group picks how it scores, and who is in it.',
+    title: 'Settings are up here.',
+    body: 'How your group scores, and who is in it.',
+  },
+  {
+    tab: 'messages',
+    anchor: 'tab-messages',
+    title: 'Messages keeps the argument going.',
+    body: 'Every group has a chat, and you can write to anyone you share a group with.',
   },
   {
     tab: 'profile',
     anchor: 'tab-profile',
-    title: 'Profile is you',
-    body: 'Your look, your groups, your playlists and friends, plus your account and data.',
+    title: 'And this is you.',
+    body: 'Your scores, your lists, your friends, and what counts for you.',
   },
 ]
 
@@ -55,7 +61,8 @@ interface FirstRunTourProps {
 /** Where the card can sit without covering the thing we're pointing at. */
 type Rect = { top: number; left: number; width: number; height: number }
 
-const PAD = 8
+/** Room around the target. A tab is already a full block, so it gets none. */
+const padOf = (anchor: string) => (anchor.startsWith('tab-') ? 0 : 6)
 
 /** A step's target as it sits on screen right now, or null if it is not there. */
 function anchorRect(anchor: string): Rect | null {
@@ -65,9 +72,10 @@ function anchorRect(anchor: string): Rect | null {
     : null
 }
 
-// First-run walkthrough: dims the app, cuts a hole around the element each
-// step is about, and shows the real screen behind. Skippable, shown once
-// (mp.toured) and replayable from Profile.
+/**
+ * The walkthrough, replayed from You: the lights go down on the app, the thing
+ * each step is about stays lit, and a sentence says what it is for.
+ */
 export function FirstRunTour({ onStep, onDone }: FirstRunTourProps) {
   const [step, setStep] = useState(0)
   const [rect, setRect] = useState<Rect | null>(null)
@@ -129,63 +137,60 @@ export function FirstRunTour({ onStep, onDone }: FirstRunTourProps) {
     onStep(TOUR_STEPS[next].tab)
   }
 
-  // Keep the card clear of the hole: below it when the target is up top,
-  // above the nav otherwise.
-  const cardStyle =
+  const pad = padOf(current.anchor)
+  // Keep the words clear of the hole: under it when the target is up top,
+  // above the tabs otherwise.
+  const place =
     rect !== null && rect.top < window.innerHeight / 2
-      ? { top: rect.top + rect.height + PAD + 12 }
-      : { bottom: 'calc(max(1rem, env(safe-area-inset-bottom)) + 72px)' }
+      ? { top: rect.top + rect.height + pad + 14 }
+      : { bottom: 'calc(env(safe-area-inset-bottom) + 76px)' }
 
   return (
     <>
-      {/* Takes every tap that is not on the card: the screen behind is there
+      {/* Takes every tap that is not on the words: the screen behind is there
           to look at, and opening something on it would leave the tour
-          narrating a page that is gone. Transparent. It shares the nav's
-          layer rather than the dim's because the tabs sit above the dim, and
-          it wins that tie by mounting after the nav. */}
+          narrating a page that is gone. It and the dark share the tab bar's
+          layer and win the tie by mounting after it, so the tabs go dark too,
+          all but the one being talked about. */}
       <div aria-hidden className="fixed inset-0 z-20" />
 
       {rect ? (
         // The cutout: a transparent box at the target with a huge shadow
-        // spread, so everything EXCEPT the target dims. Survives
-        // prefers-reduced-motion, which flattens the pulse to nothing.
+        // spread, so everything EXCEPT the target goes dark.
         <div
           aria-hidden
-          className="pointer-events-none fixed z-10 rounded-2xl ring-2 ring-gold/70"
+          className="mp-spot pointer-events-none fixed z-20"
           style={{
-            top: rect.top - PAD,
-            left: rect.left - PAD,
-            width: rect.width + PAD * 2,
-            height: rect.height + PAD * 2,
-            boxShadow: '0 0 0 9999px rgba(11,12,16,0.78)',
+            top: rect.top - pad,
+            left: rect.left - pad,
+            width: rect.width + pad * 2,
+            height: rect.height + pad * 2,
           }}
         />
       ) : (
-        <div className="fixed inset-0 z-10 bg-bg/70" aria-hidden />
+        <div className="fixed inset-0 z-20 bg-ink opacity-80" aria-hidden />
       )}
 
-      <div className="fixed inset-x-5 z-20 mx-auto max-w-[400px]" style={cardStyle}>
-        <div key={step} className="mp-rise mp-card rounded-[22px] p-5">
-          <p className="font-mono text-[10px] font-bold uppercase tracking-[0.25em] text-gold">
-            {step + 1 - skipped} of {TOUR_STEPS.length - skipped}
-          </p>
-          <h2 className="mt-1.5 font-display text-[21px] font-semibold leading-tight">
-            {current.title}
-          </h2>
-          <p className="mt-1.5 text-[13px] leading-snug text-muted">{current.body}</p>
-          <div className="mt-4 flex items-center gap-2">
-            <CtaButton onClick={advance} className="flex-1 py-2.5 text-[13px]">
-              {lastStep ? "Let's go" : 'Next'}
-            </CtaButton>
+      <div className="fixed inset-x-0 z-20 mx-auto max-w-[480px]" style={place}>
+        <div key={step} role="dialog" aria-label={current.title} className="mp-rise mp-up bg-bg pt-5 text-text">
+          <div className="px-5 pb-5">
+            <div className="flex items-start justify-between gap-4">
+              <h2 className="t-h2 min-w-0">{current.title}</h2>
+              <span className="t-row shrink-0 pt-1.5">
+                {step + 1 - skipped} of {TOUR_STEPS.length - skipped}
+              </span>
+            </div>
+            <p className="t-body mt-2">{current.body}</p>
+          </div>
+          <div className="flex gap-0.5">
             {!lastStep && (
-              <button
-                type="button"
-                onClick={onDone}
-                className="min-h-11 shrink-0 rounded-full border border-line px-4 text-[12px] font-semibold text-muted transition-colors hover:text-text"
-              >
+              <CtaButton tone="quiet" onClick={onDone}>
                 Skip
-              </button>
+              </CtaButton>
             )}
+            <CtaButton arrow onClick={advance}>
+              {lastStep ? 'Off you go' : 'Next'}
+            </CtaButton>
           </div>
         </div>
       </div>

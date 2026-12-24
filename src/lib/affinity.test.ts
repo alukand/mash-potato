@@ -6,6 +6,8 @@ import {
   tasteTwins,
   groupRecap,
   myTilt,
+  nightsApart,
+  whereTheyMeet,
   type HistoryNight,
 } from './affinity'
 import type { CategoryScores, MemberScorecard } from './scoring'
@@ -139,6 +141,33 @@ describe('sorestSpot / commonGround', () => {
     const result = pairAgreement([AGREE_ON_STORY[0]], 'ana', 'ben')
     expect(sorestSpot(result)).toBeNull()
     expect(commonGround(result)).toBeNull()
+  })
+})
+
+describe('whereTheyMeet', () => {
+  it('names what they agree on and what they clash on', () => {
+    expect(whereTheyMeet(pairAgreement(AGREE_ON_STORY, 'ana', 'ben'))).toBe('You agree on Story and clash on Pacing.')
+  })
+  it('does not call a wide gap agreement just because it is the narrowest', () => {
+    const far = [1, 2].map((i) =>
+      night(String(i), [card('ana', { story: 9, pacing: 9 }), card('ben', { story: 6, pacing: 2 })]),
+    )
+    expect(whereTheyMeet(pairAgreement(far, 'ana', 'ben'))).toBe('The closest you get is Story. You clash on Pacing.')
+  })
+  it('says nothing on one night', () => {
+    expect(whereTheyMeet(pairAgreement(AGREE_ON_STORY.slice(0, 1), 'ana', 'ben'))).toBe('')
+  })
+})
+
+describe('nightsApart', () => {
+  it('puts the widest split first, with each number the right way round', () => {
+    const rows = nightsApart(AGREE_ON_STORY, 'ben', 'ana')
+    expect(rows.map((r) => r.night.sessionId)).toEqual(['1', '2', '3'])
+    expect(rows[0]).toMatchObject({ a: 5.5, b: 8.5, gap: 3 })
+  })
+  it('leaves out a night one of them did not lock', () => {
+    const open = [...AGREE_ON_STORY, night('4', [card('ana', { story: 1, pacing: 1 }), card('ben', { story: 9, pacing: 9 }, false)])]
+    expect(nightsApart(open, 'ana', 'ben')).toHaveLength(3)
   })
 })
 
