@@ -199,6 +199,7 @@ async function handleBrowse(body: Record<string, unknown>, apiKey: string): Prom
 // ---- op: detail (full page for one title) --------------------------------
 interface TmdbDetail {
   id: number
+  adult?: boolean
   title?: string
   name?: string
   overview?: string
@@ -235,6 +236,9 @@ async function handleDetail(body: Record<string, unknown>, apiKey: string): Prom
   if (res.status === 404) return json({ detail: null })
   if (!res.ok) return json({ error: `TMDB responded ${res.status}` }, 502)
   const d = (await res.json()) as TmdbDetail
+  // Search and Discover never list these (include_adult), so a page opened by
+  // its number does not show one either.
+  if (d.adult === true) return json({ detail: null })
 
   const date = d.release_date ?? d.first_air_date ?? ''
   const year = /^\d{4}/.test(date) ? Number(date.slice(0, 4)) : null
