@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useId, useRef, useState } from 'react'
+import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from 'react'
 import { Mascot } from '../components/Mascot'
 import { OpenGroups } from '../components/OpenGroups'
 import { StatusStrip } from '../components/StatusStrip'
@@ -162,6 +162,28 @@ function Pitch({ onStart }: { onStart: () => void }) {
     }, 650)
     return () => clearTimeout(timer)
   }, [])
+  // The size below is worked out for Mona Sans, which comes over the network.
+  // Until it is here the system's own face stands in, a third wider: then the
+  // type gets smaller, and no line loses its end.
+  const head = useRef<HTMLHeadingElement>(null)
+  useLayoutEffect(() => {
+    const el = head.current
+    if (!el) return
+    let live = true
+    const measure = () => {
+      if (!live || el.clientWidth === 0) return
+      el.style.setProperty('--room', '1')
+      el.style.setProperty('--room', String(Math.min(1, el.clientWidth / el.scrollWidth)))
+    }
+    measure()
+    void document.fonts?.ready.then(measure)
+    const watch = new ResizeObserver(measure)
+    watch.observe(el)
+    return () => {
+      live = false
+      watch.disconnect()
+    }
+  }, [])
   const line = (words: string) => (
     // the trailing space keeps the words apart for a screen reader
     <span key={words} className="block whitespace-nowrap">
@@ -179,7 +201,12 @@ function Pitch({ onStart }: { onStart: () => void }) {
       {/* Set by hand, so that each sentence keeps its own lines. The longest of
           them is just under five times as wide as the type is tall; on a short
           screen the type gives way before the mascot does. */}
-      <h1 id={id} className="t-film" style={{ fontSize: 'min(calc((min(100vw, 480px) - 40px) / 5.02), 9.6dvh)', lineHeight: 0.86 }}>
+      <h1
+        ref={head}
+        id={id}
+        className="t-film"
+        style={{ fontSize: 'calc(min((min(100vw, 480px) - 40px) / 5.02, 9.6dvh) * var(--room, 1))', lineHeight: 0.86 }}
+      >
         {['You and your', 'friends score', 'the film blind.'].map(line)}
         <span className={`block transition-colors duration-500 ${lit ? 'text-accent' : 'text-surface-2'}`}>
           {['Then the lights', 'come up.'].map(line)}
