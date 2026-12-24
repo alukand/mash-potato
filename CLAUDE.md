@@ -1036,6 +1036,19 @@ page per night and the three features above came with it.
 - **Hosted is now AHEAD of `release-1.1` and `master`.** `db push` from either
   will say remote migrations are missing locally and suggest a
   `migration repair --status reverted`. Never run it: switch to this branch.
+- **Build 48 (commit c1992af, version 1.2.0) is on TestFlight**, uploaded
+  2026-12-24 with no errors, after `ios-launch-check` passed all four checks
+  on the same commit. Its web bundle has the same hash as the one tried
+  against hosted that day. It waits for the phone checks in
+  `docs/TESTFLIGHT.md`, "What to check on a phone for 1.2.0". The newest build
+  of the old look is 47 (1.1.0, 2026-12-14, the owner's own): the app in it is
+  build 46's, only docs changed between them.
+- **Mona Sans comes from Google Fonts, so the first open can paint without
+  it.** The front page's headline was sized for that face alone and lost the
+  ends of its lines until it arrived (in build 48; fixed on the branch after
+  it, `Pitch` in `SignedOutShell.tsx`). Type set at a hand-worked size must
+  measure itself, as `FitTitle` does. Try a new page with the font hosts
+  blocked. Packing the font into the app needs the owner's yes (a dependency).
 - `review-notes.txt` on this branch describes THIS build, not 1.1.
 - `web/` still wears the old look: the landing page, its screenshots, and the
   App Store's.

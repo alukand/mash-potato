@@ -49,6 +49,28 @@ App Store submission, create the matching version in App Store Connect and
 select its uploaded build. TestFlight upload and App Store submission are
 separate steps.
 
+## What to check on a phone for 1.2.0, the redesign
+
+A computer has pressed every page, a whole round with three people and the
+smallest iPhone size. These are what only a phone can answer, most important
+first. The build is 48; on its very first open the front page's headline may
+show for a moment in a plain typeface that runs off the right edge (fixed after
+that build).
+
+- **Scrolling the scorecard never sets a score.** Start a thumb on a row and
+  scroll, slowly and with a flick, then stop the page with a tap. No number may
+  change. Then tap a number, and drag along a row: both must.
+- The app opens on a flat teal screen that turns into the first page with no
+  dark flash, and stays open.
+- Drawing your line on a revealed night: the finger draws, and the page does not
+  scroll under it.
+- Type in a chat: the box sits right above the keyboard, and the newest message
+  stays in view.
+- Reveal a round with somebody else in the room: both phones light up.
+- Close the app, then tap a push about a round: it opens that night, not the
+  group page. Do the same with an email sign-in link.
+- Share a night and tap Save Image: the picture lands in Photos.
+
 ## Hosted backend — 1 step you do, then I finish
 The TestFlight app talks to the **hosted** project, which needs the current
 `tmdb-search` Edge Function (search / browse / detail / genres / person /
